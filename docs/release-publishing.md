@@ -80,6 +80,17 @@ The workflow will build, checksum, sign (if configured), and attach artifacts to
 Tags containing a pre-release suffix (for example `-beta.3`, `-rc.1`) are
 published as GitHub prereleases and are not marked as "latest".
 
+## AUR follow-up (`notepad-plus-plus-linux-bin`)
+
+After each tagged release intended for Arch users, update and publish the
+AUR binary package metadata from:
+
+- `packaging/aur/notepad-plus-plus-linux-bin/`
+
+Detailed steps are documented in:
+
+- `docs/aur-maintenance.md`
+
 ## Manual run (Actions UI)
 
 You can run **Linux Release Artifacts** manually and choose:

@@ -54,6 +54,7 @@ Primary AUR packaging files:
 - `packaging/aur/notepad-plus-plus-linux-bin/PKGBUILD`
 - `packaging/aur/notepad-plus-plus-linux-bin/notepad-plus-plus-linux-bin.install`
 - `packaging/aur/notepad-plus-plus-linux-bin/.SRCINFO`
+- AUR maintenance workflow: `docs/aur-maintenance.md`
 
 ## Ubuntu LTS (24.04+)
 
