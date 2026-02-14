@@ -141,6 +141,66 @@ QString RepositoryUrl(const QString &suffix) {
     return RepositoryBaseUrl() + suffix;
 }
 
+QString EolModeLabel(int eolMode) {
+    switch (eolMode) {
+        case SC_EOL_CRLF:
+            return QStringLiteral("CRLF");
+        case SC_EOL_CR:
+            return QStringLiteral("CR");
+        default:
+            return QStringLiteral("LF");
+    }
+}
+
+QString LanguageLabelFromLexer(const std::string &lexerName) {
+    if (lexerName.empty() || lexerName == "null") {
+        return QStringLiteral("Plain Text");
+    }
+    if (lexerName == "cpp") {
+        return QStringLiteral("C/C++");
+    }
+    if (lexerName == "xml") {
+        return QStringLiteral("HTML/XML");
+    }
+    if (lexerName == "bash") {
+        return QStringLiteral("Bash/Shell");
+    }
+    if (lexerName == "markdown") {
+        return QStringLiteral("Markdown");
+    }
+    if (lexerName == "yaml") {
+        return QStringLiteral("YAML");
+    }
+    if (lexerName == "python") {
+        return QStringLiteral("Python");
+    }
+    if (lexerName == "sql") {
+        return QStringLiteral("SQL");
+    }
+    return QString::fromStdString(lexerName);
+}
+
+QJsonObject VsCodeLikeShortcutOverrides() {
+    QJsonObject overrides;
+    overrides.insert(QStringLiteral("edit.formatDocument"), QStringLiteral("Shift+Alt+F"));
+    overrides.insert(QStringLiteral("tools.runCommand"), QStringLiteral("Ctrl+F5"));
+    overrides.insert(QStringLiteral("language.lsp.hover"), QStringLiteral("Ctrl+K,Ctrl+I"));
+    overrides.insert(QStringLiteral("view.split.vertical"), QStringLiteral("Ctrl+\\"));
+    overrides.insert(QStringLiteral("view.split.none"), QStringLiteral("Ctrl+1"));
+    overrides.insert(QStringLiteral("view.split.horizontal"), QStringLiteral("Ctrl+2"));
+    return overrides;
+}
+
+QJsonObject ShortcutJsonFromMap(const std::map<std::string, QKeySequence> &shortcuts) {
+    QJsonObject obj;
+    for (const auto &[actionId, shortcut] : shortcuts) {
+        if (!shortcut.isEmpty()) {
+            obj.insert(QString::fromStdString(actionId), shortcut.toString(QKeySequence::PortableText));
+        }
+    }
+    return obj;
+}
+
 bool IsValidUtf8(std::string_view bytes) {
     size_t index = 0;
     while (index < bytes.size()) {
@@ -821,6 +881,7 @@ MainWindow::MainWindow(bool safeModeNoExtensions, QWidget *parent)
     BuildUi();
     InitializeLspServers();
     LoadEditorSettings();
+    UpdateStatusBarWidgetVisibility();
     ApplyWindowIconFromSettings();
     ApplySplitViewModeFromSettings();
     ApplyMinimapStateFromSettings();
@@ -884,6 +945,7 @@ MainWindow::MainWindow(bool safeModeNoExtensions, QWidget *parent)
     if (!recoveredFromCrash && !restoredSession) {
         NewTab();
     }
+    ScheduleStatusBarDiagnosticsRefresh(CurrentEditor());
     UpdateWindowTitle();
     UpdateCursorStatus();
     UpdateLanguageActionState();
@@ -1013,6 +1075,12 @@ void MainWindow::BuildMenus() {
     toolsMenu->addSeparator();
     toolsMenu->addAction(_actionsById.at("tools.shortcuts.open"));
     toolsMenu->addAction(_actionsById.at("tools.shortcuts.reload"));
+    QMenu *shortcutProfilesMenu = toolsMenu->addMenu(tr("Shortcut Profiles"));
+    shortcutProfilesMenu->addAction(_actionsById.at("tools.shortcuts.profile.notepadpp"));
+    shortcutProfilesMenu->addAction(_actionsById.at("tools.shortcuts.profile.vscode"));
+    shortcutProfilesMenu->addSeparator();
+    shortcutProfilesMenu->addAction(_actionsById.at("tools.shortcuts.profile.import"));
+    shortcutProfilesMenu->addAction(_actionsById.at("tools.shortcuts.profile.export"));
 
     QMenu *languageMenu = menuBar()->addMenu(tr("&Language"));
     languageMenu->addAction(_actionsById.at("language.autoDetect"));
@@ -1053,6 +1121,10 @@ void MainWindow::BuildMenus() {
     splitMenu->addAction(_actionsById.at("view.split.vertical"));
     splitMenu->addAction(_actionsById.at("view.split.horizontal"));
     viewMenu->addAction(_actionsById.at("view.minimap.toggle"));
+    QMenu *layoutPresetMenu = viewMenu->addMenu(tr("Layout Presets"));
+    layoutPresetMenu->addAction(_actionsById.at("view.layout.coding"));
+    layoutPresetMenu->addAction(_actionsById.at("view.layout.writing"));
+    layoutPresetMenu->addAction(_actionsById.at("view.layout.debugging"));
 
     QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
     helpMenu->addAction(_actionsById.at("help.docs"));
@@ -1069,8 +1141,27 @@ void MainWindow::BuildMenus() {
 }
 
 void MainWindow::BuildStatusBar() {
+    _diagnosticsStatusLabel = new QLabel(this);
+    _languageStatusLabel = new QLabel(this);
+    _encodingStatusLabel = new QLabel(this);
+    _eolStatusLabel = new QLabel(this);
     _cursorStatusLabel = new QLabel(this);
+
+    statusBar()->addPermanentWidget(_diagnosticsStatusLabel);
+    statusBar()->addPermanentWidget(_languageStatusLabel);
+    statusBar()->addPermanentWidget(_encodingStatusLabel);
+    statusBar()->addPermanentWidget(_eolStatusLabel);
     statusBar()->addPermanentWidget(_cursorStatusLabel);
+
+    _statusDiagnosticsTimer = new QTimer(this);
+    _statusDiagnosticsTimer->setSingleShot(true);
+    connect(_statusDiagnosticsTimer, &QTimer::timeout, this, [this]() {
+        RefreshStatusBarDiagnostics(_statusDiagnosticsPendingEditor);
+        _statusDiagnosticsPendingEditor = nullptr;
+    });
+
+    UpdateStatusBarWidgetVisibility();
+    UpdateCursorStatus();
     statusBar()->showMessage(tr("Ready"));
 }
 
@@ -1163,6 +1254,9 @@ void MainWindow::BuildActions() {
     registerAction("view.split.vertical", tr("Vertical Split"), [this]() { OnEnableSplitVertical(); });
     registerAction("view.split.horizontal", tr("Horizontal Split"), [this]() { OnEnableSplitHorizontal(); });
     registerAction("view.minimap.toggle", tr("Show Minimap"), [this]() { OnToggleMinimap(); });
+    registerAction("view.layout.coding", tr("Coding"), [this]() { OnWorkspacePresetCoding(); });
+    registerAction("view.layout.writing", tr("Writing"), [this]() { OnWorkspacePresetWriting(); });
+    registerAction("view.layout.debugging", tr("Debugging"), [this]() { OnWorkspacePresetDebugging(); });
     _actionsById.at("view.skin.light")->setCheckable(true);
     _actionsById.at("view.skin.dark")->setCheckable(true);
     _actionsById.at("view.skin.dusk")->setCheckable(true);
@@ -1185,6 +1279,22 @@ void MainWindow::BuildActions() {
         "tools.shortcuts.reload",
         tr("Reload Shortcut Overrides"),
         [this]() { ReloadShortcuts(); });
+    registerAction(
+        "tools.shortcuts.profile.notepadpp",
+        tr("Apply Notepad++ Profile"),
+        [this]() { ApplyShortcutProfilePreset("notepadpp"); });
+    registerAction(
+        "tools.shortcuts.profile.vscode",
+        tr("Apply VS Code-like Profile"),
+        [this]() { ApplyShortcutProfilePreset("vscode"); });
+    registerAction(
+        "tools.shortcuts.profile.import",
+        tr("Import Shortcut Profile..."),
+        [this]() { ImportShortcutProfile(); });
+    registerAction(
+        "tools.shortcuts.profile.export",
+        tr("Export Shortcut Profile..."),
+        [this]() { ExportShortcutProfile(); });
 
     registerAction("help.docs", tr("Open Help Docs"), [this]() { OnOpenHelpDocs(); });
     registerAction("help.wiki", tr("Open Project Wiki"), [this]() { OnOpenHelpWiki(); });
@@ -1253,6 +1363,7 @@ void MainWindow::BuildTabs() {
         UpdateWindowTitle();
         UpdateCursorStatus();
         UpdateLanguageActionState();
+        ScheduleStatusBarDiagnosticsRefresh(CurrentEditor());
     });
 
     connect(_splitEditor, &ScintillaEditBase::notifyChange, this, [this]() {
@@ -1267,6 +1378,7 @@ void MainWindow::BuildTabs() {
         stateIt->second.dirty = true;
         UpdateTabTitle(editor);
         UpdateMinimapViewportHighlight();
+        ScheduleStatusBarDiagnosticsRefresh(editor);
     });
     connect(_splitEditor, &ScintillaEditBase::savePointChanged, this, [this](bool dirty) {
         ScintillaEditBase *editor = CurrentEditor();
@@ -1279,6 +1391,7 @@ void MainWindow::BuildTabs() {
         }
         stateIt->second.dirty = dirty;
         UpdateTabTitle(editor);
+        UpdateCursorStatus();
     });
     connect(_splitEditor, &ScintillaEditBase::updateUi, this, [this](Scintilla::Update) {
         UpdateMinimapViewportHighlight();
@@ -1319,6 +1432,7 @@ ScintillaEditBase *MainWindow::CreateEditor() {
             AutoDetectAndApplyLexer(editor, it->second.filePathUtf8, GetEditorText(editor), "edit");
         }
         UpdateTabTitle(editor);
+        ScheduleStatusBarDiagnosticsRefresh(editor);
     });
 
     connect(editor, &ScintillaEditBase::savePointChanged, this, [this, editor](bool dirty) {
@@ -1328,6 +1442,7 @@ ScintillaEditBase *MainWindow::CreateEditor() {
         }
         it->second.dirty = dirty;
         UpdateTabTitle(editor);
+        UpdateCursorStatus();
     });
 
     connect(editor, &ScintillaEditBase::updateUi, this, [this, editor](Scintilla::Update) {
@@ -1627,6 +1742,13 @@ bool MainWindow::CloseTabAt(int index) {
     }
 
     StopLspSessionForEditor(editor);
+    _baselineDiagnosticCountByEditor.erase(editor);
+    if (_statusDiagnosticsPendingEditor == editor) {
+        _statusDiagnosticsPendingEditor = nullptr;
+        if (_statusDiagnosticsTimer) {
+            _statusDiagnosticsTimer->stop();
+        }
+    }
     _tabs->removeTab(index);
     _editorStates.erase(editor);
     editor->deleteLater();
@@ -1678,15 +1800,100 @@ void MainWindow::UpdateWindowTitle() {
 void MainWindow::UpdateCursorStatus() {
     ScintillaEditBase *editor = CurrentEditor();
     if (!editor) {
-        _cursorStatusLabel->setText(tr("Ln 1, Col 1"));
+        if (_cursorStatusLabel) {
+            _cursorStatusLabel->setText(tr("Ln 1, Col 1"));
+        }
+        if (_languageStatusLabel) {
+            _languageStatusLabel->setText(tr("Language: Plain Text"));
+        }
+        if (_encodingStatusLabel) {
+            _encodingStatusLabel->setText(tr("Encoding: UTF-8"));
+        }
+        if (_eolStatusLabel) {
+            _eolStatusLabel->setText(tr("EOL: LF"));
+        }
+        if (_diagnosticsStatusLabel) {
+            _diagnosticsStatusLabel->setText(tr("Diagnostics: 0"));
+        }
         return;
     }
 
     const auto position = static_cast<int>(editor->send(SCI_GETCURRENTPOS));
     const auto line = static_cast<int>(editor->send(SCI_LINEFROMPOSITION, position));
     const auto column = static_cast<int>(editor->send(SCI_GETCOLUMN, position));
+    if (_cursorStatusLabel) {
+        _cursorStatusLabel->setText(tr("Ln %1, Col %2").arg(line + 1).arg(column + 1));
+    }
 
-    _cursorStatusLabel->setText(tr("Ln %1, Col %2").arg(line + 1).arg(column + 1));
+    auto stateIt = _editorStates.find(editor);
+    if (stateIt != _editorStates.end()) {
+        if (_languageStatusLabel) {
+            _languageStatusLabel->setText(
+                tr("Language: %1").arg(LanguageLabelFromLexer(stateIt->second.lexerName)));
+        }
+        if (_encodingStatusLabel) {
+            _encodingStatusLabel->setText(
+                tr("Encoding: %1").arg(EncodingLabel(stateIt->second.encoding)));
+        }
+        if (_eolStatusLabel) {
+            _eolStatusLabel->setText(
+                tr("EOL: %1").arg(EolModeLabel(stateIt->second.eolMode)));
+        }
+    }
+
+    const auto diagnosticIt = _baselineDiagnosticCountByEditor.find(editor);
+    const int diagnosticCount = diagnosticIt == _baselineDiagnosticCountByEditor.end()
+        ? 0
+        : std::max(0, diagnosticIt->second);
+    if (_diagnosticsStatusLabel) {
+        _diagnosticsStatusLabel->setText(
+            tr("Diagnostics: %1").arg(diagnosticCount));
+    }
+}
+
+void MainWindow::UpdateStatusBarWidgetVisibility() {
+    if (_diagnosticsStatusLabel) {
+        _diagnosticsStatusLabel->setVisible(_editorSettings.statusWidgetDiagnostics);
+    }
+    if (_languageStatusLabel) {
+        _languageStatusLabel->setVisible(_editorSettings.statusWidgetLanguage);
+    }
+    if (_encodingStatusLabel) {
+        _encodingStatusLabel->setVisible(_editorSettings.statusWidgetEncoding);
+    }
+    if (_eolStatusLabel) {
+        _eolStatusLabel->setVisible(_editorSettings.statusWidgetEol);
+    }
+}
+
+void MainWindow::RefreshStatusBarDiagnostics(ScintillaEditBase *editor) {
+    if (!_editorSettings.statusWidgetDiagnostics || !editor) {
+        return;
+    }
+    const auto stateIt = _editorStates.find(editor);
+    if (stateIt == _editorStates.end()) {
+        return;
+    }
+
+    const int diagnosticCount = static_cast<int>(
+        npp::ui::CollectBaselineDiagnostics(GetEditorText(editor), 2048).size());
+    _baselineDiagnosticCountByEditor.insert_or_assign(editor, diagnosticCount);
+    if (editor == CurrentEditor()) {
+        UpdateCursorStatus();
+    }
+}
+
+void MainWindow::ScheduleStatusBarDiagnosticsRefresh(ScintillaEditBase *editor) {
+    if (!_editorSettings.statusWidgetDiagnostics || !editor) {
+        return;
+    }
+    if (_editorStates.find(editor) == _editorStates.end()) {
+        return;
+    }
+    _statusDiagnosticsPendingEditor = editor;
+    if (_statusDiagnosticsTimer) {
+        _statusDiagnosticsTimer->start(250);
+    }
 }
 
 void MainWindow::OnFind() {
@@ -2182,6 +2389,14 @@ void MainWindow::OnPreferences() {
     autoCloseHtmlTagsCheck->setChecked(_editorSettings.autoCloseHtmlTags);
     auto *autoCloseDelimitersCheck = new QCheckBox(tr("Auto-close paired delimiters"), &dialog);
     autoCloseDelimitersCheck->setChecked(_editorSettings.autoCloseDelimiters);
+    auto *statusWidgetEncodingCheck = new QCheckBox(tr("Status bar: encoding"), &dialog);
+    statusWidgetEncodingCheck->setChecked(_editorSettings.statusWidgetEncoding);
+    auto *statusWidgetEolCheck = new QCheckBox(tr("Status bar: EOL"), &dialog);
+    statusWidgetEolCheck->setChecked(_editorSettings.statusWidgetEol);
+    auto *statusWidgetLanguageCheck = new QCheckBox(tr("Status bar: language"), &dialog);
+    statusWidgetLanguageCheck->setChecked(_editorSettings.statusWidgetLanguage);
+    auto *statusWidgetDiagnosticsCheck = new QCheckBox(tr("Status bar: diagnostics count"), &dialog);
+    statusWidgetDiagnosticsCheck->setChecked(_editorSettings.statusWidgetDiagnostics);
     auto *updateChannelCombo = new QComboBox(&dialog);
     updateChannelCombo->addItem(tr("Stable"), QStringLiteral("stable"));
     updateChannelCombo->addItem(tr("Candidate"), QStringLiteral("candidate"));
@@ -2231,6 +2446,10 @@ void MainWindow::OnPreferences() {
     form->addRow(QString(), autoDetectLanguageCheck);
     form->addRow(QString(), autoCloseHtmlTagsCheck);
     form->addRow(QString(), autoCloseDelimitersCheck);
+    form->addRow(QString(), statusWidgetEncodingCheck);
+    form->addRow(QString(), statusWidgetEolCheck);
+    form->addRow(QString(), statusWidgetLanguageCheck);
+    form->addRow(QString(), statusWidgetDiagnosticsCheck);
     form->addRow(tr("Update channel:"), updateChannelCombo);
     form->addRow(QString(), formatOnSaveCheck);
     form->addRow(tr("Format-on-save languages:"), formatOnSaveLanguagesEdit);
@@ -2277,6 +2496,10 @@ void MainWindow::OnPreferences() {
     _editorSettings.autoDetectLanguage = autoDetectLanguageCheck->isChecked();
     _editorSettings.autoCloseHtmlTags = autoCloseHtmlTagsCheck->isChecked();
     _editorSettings.autoCloseDelimiters = autoCloseDelimitersCheck->isChecked();
+    _editorSettings.statusWidgetEncoding = statusWidgetEncodingCheck->isChecked();
+    _editorSettings.statusWidgetEol = statusWidgetEolCheck->isChecked();
+    _editorSettings.statusWidgetLanguage = statusWidgetLanguageCheck->isChecked();
+    _editorSettings.statusWidgetDiagnostics = statusWidgetDiagnosticsCheck->isChecked();
     _editorSettings.updateChannel = NormalizeUpdateChannel(ToUtf8(updateChannelCombo->currentData().toString()));
     _editorSettings.formatOnSaveEnabled = formatOnSaveCheck->isChecked();
     _editorSettings.formatOnSaveLanguages = ParseLanguageCsvList(ToUtf8(formatOnSaveLanguagesEdit->text()));
@@ -2292,6 +2515,9 @@ void MainWindow::OnPreferences() {
     _editorSettings.autoSaveBeforeRun = autoSaveBeforeRunCheck->isChecked();
     _editorSettings.autoSaveIntervalSeconds = autoSaveIntervalSpin->value();
     ApplyEditorSettingsToAllEditors();
+    UpdateStatusBarWidgetVisibility();
+    ScheduleStatusBarDiagnosticsRefresh(CurrentEditor());
+    UpdateCursorStatus();
     SaveEditorSettings();
     StartAutoSaveTimer();
     statusBar()->showMessage(tr("Preferences updated"), 1500);
@@ -3657,6 +3883,8 @@ void MainWindow::OnLspShowDiagnostics() {
     }
 
     const auto diagnostics = npp::ui::CollectBaselineDiagnostics(GetEditorText(editor));
+    _baselineDiagnosticCountByEditor.insert_or_assign(editor, static_cast<int>(diagnostics.size()));
+    UpdateCursorStatus();
     if (diagnostics.empty()) {
         QMessageBox::information(this, tr("Diagnostics"), tr("No baseline diagnostics."));
         return;
@@ -4271,6 +4499,62 @@ void MainWindow::OnToggleMinimap() {
         1500);
 }
 
+void MainWindow::ApplyWorkspaceLayoutPreset(const std::string &presetId) {
+    if (presetId == "coding") {
+        _editorSettings.wrapEnabled = false;
+        _editorSettings.showLineNumbers = true;
+        _editorSettings.splitViewMode = kSplitModeVertical;
+        _editorSettings.minimapEnabled = true;
+        _editorSettings.statusWidgetEncoding = true;
+        _editorSettings.statusWidgetEol = true;
+        _editorSettings.statusWidgetLanguage = true;
+        _editorSettings.statusWidgetDiagnostics = true;
+    } else if (presetId == "writing") {
+        _editorSettings.wrapEnabled = true;
+        _editorSettings.showLineNumbers = false;
+        _editorSettings.splitViewMode = kSplitModeDisabled;
+        _editorSettings.minimapEnabled = false;
+        _editorSettings.statusWidgetEncoding = false;
+        _editorSettings.statusWidgetEol = false;
+        _editorSettings.statusWidgetLanguage = true;
+        _editorSettings.statusWidgetDiagnostics = false;
+    } else if (presetId == "debugging") {
+        _editorSettings.wrapEnabled = false;
+        _editorSettings.showLineNumbers = true;
+        _editorSettings.splitViewMode = kSplitModeHorizontal;
+        _editorSettings.minimapEnabled = false;
+        _editorSettings.statusWidgetEncoding = true;
+        _editorSettings.statusWidgetEol = true;
+        _editorSettings.statusWidgetLanguage = true;
+        _editorSettings.statusWidgetDiagnostics = true;
+    } else {
+        return;
+    }
+
+    ApplyEditorSettingsToAllEditors();
+    ApplySplitViewModeFromSettings();
+    ApplyMinimapStateFromSettings();
+    UpdateStatusBarWidgetVisibility();
+    ScheduleStatusBarDiagnosticsRefresh(CurrentEditor());
+    UpdateCursorStatus();
+    SaveEditorSettings();
+}
+
+void MainWindow::OnWorkspacePresetCoding() {
+    ApplyWorkspaceLayoutPreset("coding");
+    statusBar()->showMessage(tr("Applied coding layout preset"), 2000);
+}
+
+void MainWindow::OnWorkspacePresetWriting() {
+    ApplyWorkspaceLayoutPreset("writing");
+    statusBar()->showMessage(tr("Applied writing layout preset"), 2000);
+}
+
+void MainWindow::OnWorkspacePresetDebugging() {
+    ApplyWorkspaceLayoutPreset("debugging");
+    statusBar()->showMessage(tr("Applied debugging layout preset"), 2000);
+}
+
 void MainWindow::ApplySplitViewModeFromSettings() {
     if (!_editorSplit || !_splitEditor) {
         return;
@@ -4727,11 +5011,13 @@ bool MainWindow::LoadFileIntoEditor(ScintillaEditBase *editor, const std::string
     state.encoding = encoding;
     state.eolMode = eolMode;
     AutoDetectAndApplyLexer(editor, pathUtf8, utf8Text, "open");
+    ScheduleStatusBarDiagnosticsRefresh(editor);
     UpdateTabTitle(editor);
+    UpdateCursorStatus();
     statusBar()->showMessage(
         tr("Encoding: %1, EOL: %2")
             .arg(EncodingLabel(encoding))
-            .arg(eolMode == SC_EOL_CRLF ? QStringLiteral("CRLF") : (eolMode == SC_EOL_CR ? QStringLiteral("CR") : QStringLiteral("LF"))),
+            .arg(EolModeLabel(eolMode)),
         2000);
     return true;
 }
@@ -4772,7 +5058,9 @@ bool MainWindow::SaveEditorToFile(ScintillaEditBase *editor, const std::string &
     state.dirty = false;
     editor->send(SCI_SETSAVEPOINT);
     AutoDetectAndApplyLexer(editor, pathUtf8, GetEditorText(editor), "save");
+    ScheduleStatusBarDiagnosticsRefresh(editor);
     UpdateTabTitle(editor);
+    UpdateCursorStatus();
     UpdateLanguageActionState();
     return true;
 }
@@ -4930,6 +5218,10 @@ void MainWindow::LoadEditorSettings() {
     _editorSettings.autoDetectLanguage = obj.value(QStringLiteral("autoDetectLanguage")).toBool(true);
     _editorSettings.autoCloseHtmlTags = obj.value(QStringLiteral("autoCloseHtmlTags")).toBool(true);
     _editorSettings.autoCloseDelimiters = obj.value(QStringLiteral("autoCloseDelimiters")).toBool(true);
+    _editorSettings.statusWidgetEncoding = obj.value(QStringLiteral("statusWidgetEncoding")).toBool(true);
+    _editorSettings.statusWidgetEol = obj.value(QStringLiteral("statusWidgetEol")).toBool(true);
+    _editorSettings.statusWidgetLanguage = obj.value(QStringLiteral("statusWidgetLanguage")).toBool(true);
+    _editorSettings.statusWidgetDiagnostics = obj.value(QStringLiteral("statusWidgetDiagnostics")).toBool(true);
     const QJsonValue updateChannelValue = obj.value(QStringLiteral("updateChannel"));
     if (updateChannelValue.isString()) {
         _editorSettings.updateChannel = NormalizeUpdateChannel(ToUtf8(updateChannelValue.toString()));
@@ -5047,6 +5339,10 @@ void MainWindow::SaveEditorSettings() const {
     settingsObject.insert(QStringLiteral("autoDetectLanguage"), _editorSettings.autoDetectLanguage);
     settingsObject.insert(QStringLiteral("autoCloseHtmlTags"), _editorSettings.autoCloseHtmlTags);
     settingsObject.insert(QStringLiteral("autoCloseDelimiters"), _editorSettings.autoCloseDelimiters);
+    settingsObject.insert(QStringLiteral("statusWidgetEncoding"), _editorSettings.statusWidgetEncoding);
+    settingsObject.insert(QStringLiteral("statusWidgetEol"), _editorSettings.statusWidgetEol);
+    settingsObject.insert(QStringLiteral("statusWidgetLanguage"), _editorSettings.statusWidgetLanguage);
+    settingsObject.insert(QStringLiteral("statusWidgetDiagnostics"), _editorSettings.statusWidgetDiagnostics);
     settingsObject.insert(QStringLiteral("updateChannel"), ToQString(NormalizeUpdateChannel(_editorSettings.updateChannel)));
     settingsObject.insert(QStringLiteral("formatOnSaveEnabled"), _editorSettings.formatOnSaveEnabled);
     settingsObject.insert(
@@ -5868,6 +6164,191 @@ void MainWindow::ApplyShortcuts() {
         action->setShortcut(shortcut);
         action->setShortcutContext(Qt::WindowShortcut);
     }
+}
+
+void MainWindow::SaveShortcutOverrides() {
+    EnsureConfigRoot();
+    QJsonObject normalizedOverrides;
+    for (auto it = _shortcutOverrides.begin(); it != _shortcutOverrides.end(); ++it) {
+        if (!it.value().isString()) {
+            continue;
+        }
+        const QString actionId = it.key();
+        if (_actionsById.find(ToUtf8(actionId)) == _actionsById.end()) {
+            continue;
+        }
+        const QKeySequence shortcut(it.value().toString());
+        if (shortcut.isEmpty()) {
+            continue;
+        }
+        normalizedOverrides.insert(actionId, shortcut.toString(QKeySequence::PortableText));
+    }
+    _shortcutOverrides = normalizedOverrides;
+
+    const QJsonDocument doc(_shortcutOverrides);
+    const QByteArray json = doc.toJson(QJsonDocument::Indented);
+    npp::platform::WriteFileOptions options;
+    options.atomic = true;
+    options.createParentDirs = true;
+    const npp::platform::Status writeStatus = _fileSystemService.WriteTextFile(
+        ShortcutFilePath(),
+        std::string(json.constData(), static_cast<size_t>(json.size())),
+        options);
+    if (!writeStatus.ok()) {
+        QMessageBox::warning(
+            this,
+            tr("Shortcuts"),
+            tr("Unable to save shortcut profile:\n%1").arg(ToQString(writeStatus.message)));
+    }
+}
+
+void MainWindow::ApplyShortcutProfilePreset(const std::string &profileId) {
+    if (profileId == "notepadpp") {
+        _shortcutOverrides = ShortcutJsonFromMap(DefaultShortcutMap());
+    } else if (profileId == "vscode") {
+        _shortcutOverrides = ShortcutJsonFromMap(DefaultShortcutMap());
+        const QJsonObject vscodeOverrides = VsCodeLikeShortcutOverrides();
+        for (auto it = vscodeOverrides.begin(); it != vscodeOverrides.end(); ++it) {
+            _shortcutOverrides.insert(it.key(), it.value());
+        }
+    } else {
+        return;
+    }
+
+    ApplyShortcuts();
+    SaveShortcutOverrides();
+    statusBar()->showMessage(
+        profileId == "vscode"
+            ? tr("Applied VS Code-like shortcut profile")
+            : tr("Applied Notepad++ shortcut profile"),
+        2000);
+}
+
+void MainWindow::ImportShortcutProfile() {
+    QFileDialog dialog(this, tr("Import Shortcut Profile"));
+    dialog.setOption(QFileDialog::DontUseNativeDialog, false);
+    dialog.setFileMode(QFileDialog::ExistingFile);
+    dialog.setAcceptMode(QFileDialog::AcceptOpen);
+    dialog.setNameFilters({tr("JSON files (*.json)"), tr("All files (*)")});
+    dialog.selectNameFilter(tr("JSON files (*.json)"));
+    QString initialDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (initialDirectory.isEmpty()) {
+        initialDirectory = QDir::homePath();
+    }
+    dialog.setDirectory(initialDirectory);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const QStringList selected = dialog.selectedFiles();
+    const QString selectedPath = selected.isEmpty() ? QString{} : selected.front();
+    if (selectedPath.isEmpty()) {
+        return;
+    }
+
+    const auto fileContent = _fileSystemService.ReadTextFile(ToUtf8(selectedPath));
+    if (!fileContent.ok()) {
+        QMessageBox::warning(
+            this,
+            tr("Import Shortcuts"),
+            tr("Unable to read profile file:\n%1").arg(ToQString(fileContent.status.message)));
+        return;
+    }
+
+    QJsonParseError parseError{};
+    const QByteArray bytes(fileContent.value->c_str(), static_cast<int>(fileContent.value->size()));
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        QMessageBox::warning(
+            this,
+            tr("Import Shortcuts"),
+            tr("Profile is not a valid JSON object."));
+        return;
+    }
+
+    QJsonObject imported;
+    int importedCount = 0;
+    const QJsonObject raw = doc.object();
+    for (auto it = raw.begin(); it != raw.end(); ++it) {
+        if (!it.value().isString()) {
+            continue;
+        }
+        if (_actionsById.find(ToUtf8(it.key())) == _actionsById.end()) {
+            continue;
+        }
+        const QKeySequence shortcut(it.value().toString());
+        if (shortcut.isEmpty()) {
+            continue;
+        }
+        imported.insert(it.key(), shortcut.toString(QKeySequence::PortableText));
+        ++importedCount;
+    }
+
+    _shortcutOverrides = imported;
+    ApplyShortcuts();
+    SaveShortcutOverrides();
+    statusBar()->showMessage(
+        tr("Imported %1 shortcut override(s)").arg(importedCount),
+        2500);
+}
+
+void MainWindow::ExportShortcutProfile() {
+    QFileDialog dialog(this, tr("Export Shortcut Profile"));
+    dialog.setOption(QFileDialog::DontUseNativeDialog, false);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setFileMode(QFileDialog::AnyFile);
+    dialog.setNameFilters({tr("JSON files (*.json)"), tr("All files (*)")});
+    dialog.selectNameFilter(tr("JSON files (*.json)"));
+    QString suggestedDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (suggestedDirectory.isEmpty()) {
+        suggestedDirectory = QDir::homePath();
+    }
+    dialog.selectFile(QDir(suggestedDirectory).filePath(QStringLiteral("notepad-plus-plus-linux-shortcuts.json")));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const QStringList selected = dialog.selectedFiles();
+    QString selectedPath = selected.isEmpty() ? QString{} : selected.front();
+    if (selectedPath.isEmpty()) {
+        return;
+    }
+    if (!selectedPath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
+        selectedPath += QStringLiteral(".json");
+    }
+
+    QJsonObject effectiveProfile;
+    for (const auto &[actionId, action] : _actionsById) {
+        if (!action) {
+            continue;
+        }
+        const QString shortcut = action->shortcut().toString(QKeySequence::PortableText);
+        if (shortcut.isEmpty()) {
+            continue;
+        }
+        effectiveProfile.insert(ToQString(actionId), shortcut);
+    }
+
+    const QJsonDocument doc(effectiveProfile);
+    const QByteArray json = doc.toJson(QJsonDocument::Indented);
+    npp::platform::WriteFileOptions options;
+    options.atomic = true;
+    options.createParentDirs = true;
+    const npp::platform::Status writeStatus = _fileSystemService.WriteTextFile(
+        ToUtf8(selectedPath),
+        std::string(json.constData(), static_cast<size_t>(json.size())),
+        options);
+    if (!writeStatus.ok()) {
+        QMessageBox::warning(
+            this,
+            tr("Export Shortcuts"),
+            tr("Unable to write profile file:\n%1").arg(ToQString(writeStatus.message)));
+        return;
+    }
+
+    statusBar()->showMessage(
+        tr("Exported shortcut profile to %1").arg(selectedPath),
+        2500);
 }
 
 void MainWindow::ReloadShortcuts() {

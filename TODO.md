@@ -29,11 +29,11 @@ Previous plan snapshots:
 
 ### Stream A - Editor UX and workflows (`v1.1.x` target)
 
-- [ ] Add dockable panels layout presets (coding, writing, debugging).
-- [ ] Add keyboard shortcut profile presets (Notepad++, VS Code-like, custom export/import).
+- [x] Add dockable panels layout presets (coding, writing, debugging).
+- [x] Add keyboard shortcut profile presets (Notepad++, VS Code-like, custom export/import).
 - [ ] Add advanced search/replace workflows (saved searches, result groups, scope history).
 - [ ] Add session templates for common project shapes.
-- [ ] Add configurable status bar widgets (encoding, EOL, language, diagnostics count).
+- [x] Add configurable status bar widgets (encoding, EOL, language, diagnostics count).
 
 ### Stream B - Language intelligence and formatting (`v1.2.x` target)
 

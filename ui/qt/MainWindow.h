@@ -66,6 +66,10 @@ private:
 		bool autoDetectLanguage = true;
 		bool autoCloseHtmlTags = true;
 		bool autoCloseDelimiters = true;
+		bool statusWidgetEncoding = true;
+		bool statusWidgetEol = true;
+		bool statusWidgetLanguage = true;
+		bool statusWidgetDiagnostics = true;
 		bool formatOnSaveEnabled = false;
 		std::vector<std::string> formatOnSaveLanguages;
 		std::string formatterDefaultProfile = "auto";
@@ -138,6 +142,10 @@ private:
 	void UpdateTabTitle(ScintillaEditBase *editor);
 	void UpdateWindowTitle();
 	void UpdateCursorStatus();
+	void UpdateStatusBarWidgetVisibility();
+	void RefreshStatusBarDiagnostics(ScintillaEditBase *editor);
+	void ScheduleStatusBarDiagnosticsRefresh(ScintillaEditBase *editor);
+	void ApplyWorkspaceLayoutPreset(const std::string &presetId);
 
 	void OnFind();
 	void OnReplace();
@@ -156,6 +164,9 @@ private:
 	void OnEnableSplitVertical();
 	void OnEnableSplitHorizontal();
 	void OnToggleMinimap();
+	void OnWorkspacePresetCoding();
+	void OnWorkspacePresetWriting();
+	void OnWorkspacePresetDebugging();
 	void OnPreferences();
 	void OnRunCommand();
 	void OnCommandPalette();
@@ -240,8 +251,12 @@ private:
 	void EnsureShortcutConfigFile();
 	void LoadShortcutOverrides();
 	void ApplyShortcuts();
+	void SaveShortcutOverrides();
 	void ReloadShortcuts();
 	void OpenShortcutConfigFile();
+	void ApplyShortcutProfilePreset(const std::string &profileId);
+	void ImportShortcutProfile();
+	void ExportShortcutProfile();
 	void MaybeShowFirstRunOnboarding();
 	void MaybeShowWhatsNewDialog();
 	bool IsHeadlessPlatform() const;
@@ -299,10 +314,17 @@ private:
 	QTabWidget *_tabs = nullptr;
 	ScintillaEditBase *_splitEditor = nullptr;
 	ScintillaEditBase *_minimapEditor = nullptr;
+	QLabel *_diagnosticsStatusLabel = nullptr;
+	QLabel *_languageStatusLabel = nullptr;
+	QLabel *_encodingStatusLabel = nullptr;
+	QLabel *_eolStatusLabel = nullptr;
 	QLabel *_cursorStatusLabel = nullptr;
+	QTimer *_statusDiagnosticsTimer = nullptr;
+	ScintillaEditBase *_statusDiagnosticsPendingEditor = nullptr;
 
 	std::map<ScintillaEditBase *, EditorState> _editorStates;
 	std::map<ScintillaEditBase *, std::uint64_t> _lspSessionByEditor;
+	std::map<ScintillaEditBase *, int> _baselineDiagnosticCountByEditor;
 	std::map<std::string, QAction *> _actionsById;
 	EditorSettings _editorSettings;
 	ThemeSettings _themeSettings;
