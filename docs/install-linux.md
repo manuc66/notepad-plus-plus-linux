@@ -2,7 +2,7 @@
 
 > **Linux-only fork notice:** This repository and its releases target Linux only. For the original Windows Notepad++ application, visit [notepad-plus-plus.org](https://notepad-plus-plus.org/).
 
-Last updated: 2026-02-13
+Last updated: 2026-02-14
 
 This guide covers install/build paths for the currently validated distro matrix:
 
@@ -31,7 +31,7 @@ Installed binary path (default):
 sudo pacman -S --needed base-devel cmake ninja gcc pkgconf qt6-base qt6-tools
 ```
 
-### Package install path (`PKGBUILD`)
+### Package install path (source build `PKGBUILD`)
 
 ```bash
 makepkg -si
@@ -41,6 +41,19 @@ Primary packaging files:
 
 - `packaging/arch/PKGBUILD`
 - `packaging/arch/notepad-plus-plus-linux.install`
+
+### AUR binary package path (`notepad-plus-plus-linux-bin`)
+
+```bash
+cd packaging/aur/notepad-plus-plus-linux-bin
+makepkg -si
+```
+
+Primary AUR packaging files:
+
+- `packaging/aur/notepad-plus-plus-linux-bin/PKGBUILD`
+- `packaging/aur/notepad-plus-plus-linux-bin/notepad-plus-plus-linux-bin.install`
+- `packaging/aur/notepad-plus-plus-linux-bin/.SRCINFO`
 
 ## Ubuntu LTS (24.04+)
 
