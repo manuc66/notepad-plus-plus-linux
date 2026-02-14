@@ -9,6 +9,7 @@ Completed Beta 1 and Beta 2 details are archived in `docs/todo-archive-beta-1-2.
 ## Release direction
 
 - [ ] At the end of each TODO section, cut and publish a tagged prerelease with notes/checklist updates.
+- [x] Run active feature work on `ga-dev-week1`; keep `master` as the stable release branch.
 - [x] Complete Phase 9 and cut `v0.8.0-beta.1`.
 - [x] No further alpha tags after `v0.7.0-alpha.1`.
 - [x] Complete Phases 10-12 and cut `v0.9.0-beta.2`.
