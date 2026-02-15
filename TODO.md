@@ -36,7 +36,7 @@ Previous plan snapshots:
 - [x] Add configurable status bar widgets (encoding, EOL, language, diagnostics count).
 - [x] Add project/file browser sidebar (open/rename/create/move/delete, drag-drop, filter).
 - [x] Add Git integration baseline (status, diff, stage/unstage, blame, discard hunk).
-- [x] Prepare `v1.1.0` release notes/checklist draft (`docs/releases/v1.1.0.md`, `docs/releases/v1.1.0-checklist.md`).
+- [x] Prepare and publish `v1.1.0` release notes/checklist (`docs/releases/v1.1.0.md`, `docs/releases/v1.1.0-checklist.md`).
 
 ### Stream B - Language intelligence and formatting (`v1.2.x` target)
 
