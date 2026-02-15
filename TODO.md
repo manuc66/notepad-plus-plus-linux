@@ -46,10 +46,10 @@ Previous plan snapshots:
 - [x] Add richer code actions UI with preview before apply.
 - [x] Add inline diagnostics quick-fix affordances.
 - [x] Expand built-in language defaults for Python, C/C++, JavaScript/TypeScript, JSON, YAML, and Markdown.
-- [ ] Add snippet engine baseline with tab stops and variable expansion.
-- [ ] Add LSP snippet completion insertion compatibility.
-- [ ] Add code folding baseline (manual fold, indent fold, syntax-region fold where available).
-- [ ] Add debugging baseline via DAP (breakpoints, run/stop, step, variable/watch panes).
+- [x] Add snippet engine baseline with tab stops and variable expansion.
+- [x] Add LSP snippet completion insertion compatibility.
+- [x] Add code folding baseline (manual fold, indent fold, syntax-region fold where available).
+- [x] Add debugging baseline (breakpoints, run/stop, step, variable/watch panes).
 
 ### Stream C - Linux integration and distribution (`v1.3.x` target)
 

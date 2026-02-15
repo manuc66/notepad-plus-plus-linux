@@ -31,6 +31,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDockWidget>
 #include <QEvent>
 #include <QFileDialog>
@@ -46,6 +47,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QListWidget>
@@ -113,6 +115,7 @@ const std::map<std::string, QKeySequence> &DefaultShortcutMap() {
         {"edit.multiCursor.addBelow", QKeySequence(QStringLiteral("Ctrl+Alt+Down"))},
         {"edit.multiCursor.addNextMatch", QKeySequence(QStringLiteral("Ctrl+D"))},
         {"edit.multiCursor.selectAllMatches", QKeySequence(QStringLiteral("Ctrl+Shift+L"))},
+        {"edit.insertSnippet", QKeySequence(QStringLiteral("Ctrl+Shift+J"))},
         {"edit.formatDocument", QKeySequence(QStringLiteral("Ctrl+Shift+I"))},
         {"edit.preferences", QKeySequence(QStringLiteral("Ctrl+Comma"))},
         {"language.autoDetect", QKeySequence(QStringLiteral("Ctrl+Alt+L"))},
@@ -125,6 +128,7 @@ const std::map<std::string, QKeySequence> &DefaultShortcutMap() {
         {"language.lsp.symbols", QKeySequence(QStringLiteral("Ctrl+Shift+O"))},
         {"language.lsp.rename", QKeySequence(QStringLiteral("F2"))},
         {"language.lsp.codeActions", QKeySequence(QStringLiteral("Ctrl+."))},
+        {"language.lsp.insertCompletionSnippet", QKeySequence(QStringLiteral("Ctrl+Shift+Space"))},
         {"tools.commandPalette", QKeySequence(QStringLiteral("Ctrl+Shift+P"))},
         {"tools.runCommand", QKeySequence(QStringLiteral("F5"))},
         {"tools.shortcuts.open", QKeySequence(QStringLiteral("Ctrl+Alt+K"))},
@@ -132,8 +136,18 @@ const std::map<std::string, QKeySequence> &DefaultShortcutMap() {
         {"view.split.none", QKeySequence(QStringLiteral("Ctrl+Alt+0"))},
         {"view.split.vertical", QKeySequence(QStringLiteral("Ctrl+Alt+1"))},
         {"view.split.horizontal", QKeySequence(QStringLiteral("Ctrl+Alt+2"))},
+        {"view.fold.toggleCurrent", QKeySequence(QStringLiteral("Ctrl+Shift+["))},
+        {"view.fold.all", QKeySequence(QStringLiteral("Ctrl+Alt+["))},
+        {"view.fold.unfoldAll", QKeySequence(QStringLiteral("Ctrl+Alt+]"))},
         {"view.minimap.toggle", QKeySequence(QStringLiteral("Ctrl+Alt+M"))},
         {"view.fileBrowser.toggle", QKeySequence(QStringLiteral("Ctrl+Shift+E"))},
+        {"debug.toggleBreakpoint", QKeySequence(QStringLiteral("F9"))},
+        {"debug.run", QKeySequence(QStringLiteral("F6"))},
+        {"debug.stop", QKeySequence(QStringLiteral("Shift+F5"))},
+        {"debug.stepOver", QKeySequence(QStringLiteral("F10"))},
+        {"debug.stepInto", QKeySequence(QStringLiteral("F11"))},
+        {"debug.stepOut", QKeySequence(QStringLiteral("Shift+F11"))},
+        {"debug.openPanel", QKeySequence(QStringLiteral("Ctrl+Shift+D"))},
         {"sourceControl.status", QKeySequence(QStringLiteral("Ctrl+Alt+S"))},
         {"sourceControl.diffCurrent", QKeySequence(QStringLiteral("Ctrl+Alt+D"))},
         {"sourceControl.stageCurrent", QKeySequence(QStringLiteral("Ctrl+Alt+G"))},
@@ -631,6 +645,28 @@ QString UpdateChannelLabel(const std::string &channel) {
         : QStringLiteral("Stable");
 }
 
+std::string NormalizeFoldMode(std::string mode) {
+    mode = AsciiLower(TrimAsciiWhitespace(mode));
+    if (mode == "indent") {
+        return "indent";
+    }
+    if (mode == "manual") {
+        return "manual";
+    }
+    return "syntax";
+}
+
+QString FoldModeLabel(const std::string &mode) {
+    const std::string normalized = NormalizeFoldMode(mode);
+    if (normalized == "indent") {
+        return QObject::tr("Indentation");
+    }
+    if (normalized == "manual") {
+        return QObject::tr("Manual");
+    }
+    return QObject::tr("Syntax Regions");
+}
+
 QString FormatterProfileToLabel(const std::string &profile) {
     if (profile == "builtin") {
         return QStringLiteral("Built-in only");
@@ -871,6 +907,51 @@ bool IsAsciiIdentifierToken(const std::string &token) {
         return false;
     }
     return true;
+}
+
+std::vector<std::pair<QString, std::string>> BuiltInSnippetsForLexer(const std::string &lexerName) {
+    const std::string normalized = AsciiLower(lexerName);
+    if (normalized == "python") {
+        return {
+            {QObject::tr("Function"), "def ${1:name}(${2:args}):\n\t$0"},
+            {QObject::tr("For-in loop"), "for ${1:item} in ${2:items}:\n\t$0"},
+            {QObject::tr("If-main guard"), "if __name__ == '__main__':\n\t$0"},
+        };
+    }
+    if (normalized == "cpp") {
+        return {
+            {QObject::tr("for loop"), "for (int ${1:i} = 0; ${1:i} < ${2:n}; ++${1:i}) {\n\t$0\n}"},
+            {QObject::tr("if block"), "if (${1:condition}) {\n\t$0\n}"},
+            {QObject::tr("class"), "class ${1:Name} {\npublic:\n\t${1:Name}();\n\t$0\n};"},
+        };
+    }
+    if (normalized == "markdown") {
+        return {
+            {QObject::tr("Heading"), "## ${1:Heading}\n\n$0"},
+            {QObject::tr("Code Fence"), "```$1\n$0\n```"},
+            {QObject::tr("Link"), "[${1:text}](${2:url})$0"},
+        };
+    }
+    if (normalized == "json") {
+        return {
+            {QObject::tr("Object key/value"), "\"${1:key}\": ${2:value}$0"},
+        };
+    }
+    return {
+        {QObject::tr("Generic"), "${1:text}$0"},
+    };
+}
+
+std::string EscapeForGdbMiQuoted(std::string value) {
+    std::string escaped;
+    escaped.reserve(value.size() + 8);
+    for (char ch : value) {
+        if (ch == '\\' || ch == '"') {
+            escaped.push_back('\\');
+        }
+        escaped.push_back(ch);
+    }
+    return escaped;
 }
 
 std::string PercentString(double value) {
@@ -1411,6 +1492,7 @@ MainWindow::MainWindow(bool safeModeNoExtensions, QWidget *parent)
     UpdateWindowTitle();
     UpdateCursorStatus();
     UpdateLanguageActionState();
+    UpdateFoldActionState();
     UpdateSkinActionState();
     UpdateIconVariantActionState();
     MaybeShowFirstRunOnboarding();
@@ -1435,6 +1517,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
     SaveSession();
     ClearCrashRecoveryJournal();
+    StopDebugProcess();
     _lspService.StopAllSessions();
     _lspSessionByEditor.clear();
     _closingApplication = false;
@@ -1465,6 +1548,20 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
                     editor->send(SCI_SETFIRSTVISIBLELINE, targetFirstVisibleLine);
                     editor->send(SCI_GOTOLINE, targetLine);
                     UpdateMinimapViewportHighlight();
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (event != nullptr && event->type() == QEvent::KeyPress) {
+        auto *editor = qobject_cast<ScintillaEditBase *>(watched);
+        if (editor && _editorStates.find(editor) != _editorStates.end()) {
+            auto *keyEvent = static_cast<QKeyEvent *>(event);
+            if (keyEvent->key() == Qt::Key_Tab &&
+                (keyEvent->modifiers() == Qt::NoModifier || keyEvent->modifiers() == Qt::ShiftModifier)) {
+                const bool reverse = keyEvent->modifiers() == Qt::ShiftModifier;
+                if (AdvanceSnippetTabStop(editor, reverse)) {
                     return true;
                 }
             }
@@ -1526,6 +1623,7 @@ void MainWindow::BuildMenus() {
     multiCursorMenu->addSeparator();
     multiCursorMenu->addAction(_actionsById.at("edit.multiCursor.addNextMatch"));
     multiCursorMenu->addAction(_actionsById.at("edit.multiCursor.selectAllMatches"));
+    editMenu->addAction(_actionsById.at("edit.insertSnippet"));
     editMenu->addAction(_actionsById.at("edit.formatDocument"));
     editMenu->addSeparator();
     editMenu->addAction(_actionsById.at("edit.preferences"));
@@ -1571,6 +1669,7 @@ void MainWindow::BuildMenus() {
     languageMenu->addAction(_actionsById.at("language.lsp.symbols"));
     languageMenu->addAction(_actionsById.at("language.lsp.rename"));
     languageMenu->addAction(_actionsById.at("language.lsp.codeActions"));
+    languageMenu->addAction(_actionsById.at("language.lsp.insertCompletionSnippet"));
 
     QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
     QMenu *skinsMenu = viewMenu->addMenu(tr("Skins"));
@@ -1589,6 +1688,14 @@ void MainWindow::BuildMenus() {
     splitMenu->addAction(_actionsById.at("view.split.vertical"));
     splitMenu->addAction(_actionsById.at("view.split.horizontal"));
     viewMenu->addAction(_actionsById.at("view.minimap.toggle"));
+    QMenu *foldMenu = viewMenu->addMenu(tr("Code Folding"));
+    foldMenu->addAction(_actionsById.at("view.fold.mode.syntax"));
+    foldMenu->addAction(_actionsById.at("view.fold.mode.indent"));
+    foldMenu->addAction(_actionsById.at("view.fold.mode.manual"));
+    foldMenu->addSeparator();
+    foldMenu->addAction(_actionsById.at("view.fold.toggleCurrent"));
+    foldMenu->addAction(_actionsById.at("view.fold.all"));
+    foldMenu->addAction(_actionsById.at("view.fold.unfoldAll"));
     QMenu *layoutPresetMenu = viewMenu->addMenu(tr("Layout Presets"));
     layoutPresetMenu->addAction(_actionsById.at("view.layout.coding"));
     layoutPresetMenu->addAction(_actionsById.at("view.layout.writing"));
@@ -1605,6 +1712,17 @@ void MainWindow::BuildMenus() {
     sourceControlMenu->addSeparator();
     sourceControlMenu->addAction(_actionsById.at("sourceControl.blameLine"));
     sourceControlMenu->addAction(_actionsById.at("sourceControl.openRoot"));
+
+    QMenu *debugMenu = menuBar()->addMenu(tr("&Debug"));
+    debugMenu->addAction(_actionsById.at("debug.toggleBreakpoint"));
+    debugMenu->addAction(_actionsById.at("debug.openPanel"));
+    debugMenu->addSeparator();
+    debugMenu->addAction(_actionsById.at("debug.run"));
+    debugMenu->addAction(_actionsById.at("debug.stop"));
+    debugMenu->addSeparator();
+    debugMenu->addAction(_actionsById.at("debug.stepInto"));
+    debugMenu->addAction(_actionsById.at("debug.stepOver"));
+    debugMenu->addAction(_actionsById.at("debug.stepOut"));
 
     QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
     helpMenu->addAction(_actionsById.at("help.docs"));
@@ -1686,6 +1804,7 @@ void MainWindow::BuildActions() {
     registerAction("edit.multiCursor.addBelow", tr("Add Caret Below"), [this]() { OnMultiCursorAddCaretBelow(); });
     registerAction("edit.multiCursor.addNextMatch", tr("Add Next Match"), [this]() { OnMultiCursorAddNextMatch(); });
     registerAction("edit.multiCursor.selectAllMatches", tr("Select All Matches"), [this]() { OnMultiCursorSelectAllMatches(); });
+    registerAction("edit.insertSnippet", tr("Insert Snippet..."), [this]() { OnInsertSnippet(); });
     registerAction("edit.formatDocument", tr("Format Document"), [this]() { OnFormatDocument(); });
     registerAction("edit.preferences", tr("Preferences..."), [this]() { OnPreferences(); });
     registerAction("tools.commandPalette", tr("Command Palette..."), [this]() { OnCommandPalette(); });
@@ -1728,6 +1847,10 @@ void MainWindow::BuildActions() {
     registerAction("language.lsp.symbols", tr("Document Symbols (Baseline)"), [this]() { OnLspShowDocumentSymbols(); });
     registerAction("language.lsp.rename", tr("Rename Symbol (Baseline)"), [this]() { OnLspRenameSymbol(); });
     registerAction("language.lsp.codeActions", tr("Code Actions (Baseline)"), [this]() { OnLspCodeActions(); });
+    registerAction(
+        "language.lsp.insertCompletionSnippet",
+        tr("Insert Completion Snippet (Baseline)"),
+        [this]() { OnLspInsertCompletionSnippet(); });
     _actionsById.at("language.set.plain")->setCheckable(true);
     _actionsById.at("language.set.markdown")->setCheckable(true);
     _actionsById.at("language.set.html")->setCheckable(true);
@@ -1751,6 +1874,12 @@ void MainWindow::BuildActions() {
     registerAction("view.split.none", tr("No Split"), [this]() { OnDisableSplitView(); });
     registerAction("view.split.vertical", tr("Vertical Split"), [this]() { OnEnableSplitVertical(); });
     registerAction("view.split.horizontal", tr("Horizontal Split"), [this]() { OnEnableSplitHorizontal(); });
+    registerAction("view.fold.toggleCurrent", tr("Toggle Fold at Current Line"), [this]() { OnToggleFoldCurrent(); });
+    registerAction("view.fold.all", tr("Fold All"), [this]() { OnFoldAll(); });
+    registerAction("view.fold.unfoldAll", tr("Unfold All"), [this]() { OnUnfoldAll(); });
+    registerAction("view.fold.mode.syntax", tr("Syntax Regions"), [this]() { OnSetFoldModeSyntax(); });
+    registerAction("view.fold.mode.indent", tr("Indentation"), [this]() { OnSetFoldModeIndent(); });
+    registerAction("view.fold.mode.manual", tr("Manual"), [this]() { OnSetFoldModeManual(); });
     registerAction("view.minimap.toggle", tr("Show Minimap"), [this]() { OnToggleMinimap(); });
     registerAction("view.layout.coding", tr("Coding"), [this]() { OnWorkspacePresetCoding(); });
     registerAction("view.layout.writing", tr("Writing"), [this]() { OnWorkspacePresetWriting(); });
@@ -1767,9 +1896,13 @@ void MainWindow::BuildActions() {
     _actionsById.at("view.split.none")->setCheckable(true);
     _actionsById.at("view.split.vertical")->setCheckable(true);
     _actionsById.at("view.split.horizontal")->setCheckable(true);
+    _actionsById.at("view.fold.mode.syntax")->setCheckable(true);
+    _actionsById.at("view.fold.mode.indent")->setCheckable(true);
+    _actionsById.at("view.fold.mode.manual")->setCheckable(true);
     _actionsById.at("view.minimap.toggle")->setCheckable(true);
     _actionsById.at("view.fileBrowser.toggle")->setCheckable(true);
     _actionsById.at("view.split.none")->setChecked(true);
+    _actionsById.at("view.fold.mode.syntax")->setChecked(true);
 
     registerAction("sourceControl.status", tr("Repository Status"), [this]() { OnGitStatus(); });
     registerAction("sourceControl.diffCurrent", tr("Diff Current File"), [this]() { OnGitDiffCurrentFile(); });
@@ -1780,6 +1913,14 @@ void MainWindow::BuildActions() {
     registerAction("sourceControl.openRoot", tr("Open Repository Root in File Browser"), [this]() {
         OnOpenFileBrowserRootFromCurrentFile();
     });
+
+    registerAction("debug.toggleBreakpoint", tr("Toggle Breakpoint"), [this]() { OnDebugToggleBreakpoint(); });
+    registerAction("debug.run", tr("Run / Continue"), [this]() { OnDebugRun(); });
+    registerAction("debug.stop", tr("Stop"), [this]() { OnDebugStop(); });
+    registerAction("debug.stepInto", tr("Step Into"), [this]() { OnDebugStepInto(); });
+    registerAction("debug.stepOver", tr("Step Over"), [this]() { OnDebugStepOver(); });
+    registerAction("debug.stepOut", tr("Step Out"), [this]() { OnDebugStepOut(); });
+    registerAction("debug.openPanel", tr("Debug Panel (Baseline)..."), [this]() { OnDebugOpenPanel(); });
 
     registerAction(
         "tools.shortcuts.open",
@@ -1983,6 +2124,24 @@ ScintillaEditBase *MainWindow::CreateEditor() {
     editor->send(SCI_SETCARETLINEBACK, 0xF6F6F6);
     editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
     editor->send(SCI_SETMARGINWIDTHN, 0, LineNumberMarginWidth(editor));
+    editor->send(SCI_SETMARGINTYPEN, 1, SC_MARGIN_SYMBOL);
+    editor->send(SCI_SETMARGINWIDTHN, 1, 18);
+    editor->send(SCI_SETMARGINSENSITIVEN, 1, 1);
+    editor->send(SCI_SETMARGINMASKN, 1, 1 << 1);
+    editor->send(SCI_MARKERDEFINE, 1, SC_MARK_CIRCLE);
+    editor->send(SCI_MARKERSETFORE, 1, 0xFFFFFF);
+    editor->send(SCI_MARKERSETBACK, 1, 0x1C4FE3);
+    editor->send(SCI_SETMARGINTYPEN, 2, SC_MARGIN_SYMBOL);
+    editor->send(SCI_SETMARGINMASKN, 2, SC_MASK_FOLDERS);
+    editor->send(SCI_SETMARGINWIDTHN, 2, 14);
+    editor->send(SCI_SETMARGINSENSITIVEN, 2, 1);
+    editor->send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPEN, SC_MARK_BOXMINUS);
+    editor->send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDER, SC_MARK_BOXPLUS);
+    editor->send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDERSUB, SC_MARK_VLINE);
+    editor->send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDERTAIL, SC_MARK_LCORNER);
+    editor->send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEREND, SC_MARK_BOXPLUSCONNECTED);
+    editor->send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPENMID, SC_MARK_BOXMINUSCONNECTED);
+    editor->send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDERMIDTAIL, SC_MARK_TCORNER);
     editor->send(SCI_SETWRAPMODE, SC_WRAP_NONE);
     editor->send(SCI_SETTABWIDTH, 4);
     editor->send(SCI_SETMULTIPLESELECTION, 1);
@@ -1996,11 +2155,17 @@ ScintillaEditBase *MainWindow::CreateEditor() {
         if (it == _editorStates.end()) {
             return;
         }
+        if (!_applyingSnippetProgrammaticEdit) {
+            ClearSnippetSession(editor);
+        }
         it->second.dirty = true;
         if (_editorSettings.autoDetectLanguage &&
             !it->second.lexerManualLock &&
             (it->second.lexerName.empty() || it->second.lexerName == "null")) {
             AutoDetectAndApplyLexer(editor, it->second.filePathUtf8, GetEditorText(editor), "edit");
+        }
+        if (NormalizeFoldMode(_editorSettings.foldMode) == "indent") {
+            RecomputeIndentFoldLevels(editor);
         }
         UpdateTabTitle(editor);
         ScheduleStatusBarDiagnosticsRefresh(editor);
@@ -2033,10 +2198,22 @@ ScintillaEditBase *MainWindow::CreateEditor() {
         MaybeAutoCloseDelimiterPair(editor, ch);
         MaybeAutoCloseHtmlTag(editor, ch);
     });
+    connect(editor, &ScintillaEditBase::marginClicked, this,
+        [this, editor](Scintilla::Position position, Scintilla::KeyMod, int margin) {
+            const int line = static_cast<int>(editor->send(SCI_LINEFROMPOSITION, position)) + 1;
+            if (margin == 1) {
+                ToggleBreakpointAtLine(editor, line);
+                return;
+            }
+            if (margin == 2) {
+                editor->send(SCI_TOGGLEFOLD, static_cast<uptr_t>(line - 1));
+            }
+        });
 
     ApplyTheme(editor);
     ApplyLexerByName(editor, "null");
     ApplyEditorSettings(editor);
+    ApplyFoldConfiguration(editor);
 
     return editor;
 }
@@ -2314,6 +2491,13 @@ bool MainWindow::CloseTabAt(int index) {
 
     StopLspSessionForEditor(editor);
     _baselineDiagnosticCountByEditor.erase(editor);
+    _snippetSessions.erase(editor);
+    const bool removedBreakpoints = _breakpointsByEditor.erase(editor) > 0;
+    if (removedBreakpoints &&
+        _debugProcess != nullptr &&
+        _debugProcess->state() != QProcess::NotRunning) {
+        ApplyDebuggerBreakpoints(editor);
+    }
     if (_statusDiagnosticsPendingEditor == editor) {
         _statusDiagnosticsPendingEditor = nullptr;
         if (_statusDiagnosticsTimer) {
@@ -3947,6 +4131,15 @@ void MainWindow::OnPreferences() {
     auto *formatterRetrySpin = new QSpinBox(&dialog);
     formatterRetrySpin->setRange(0, 3);
     formatterRetrySpin->setValue(std::clamp(_editorSettings.formatterRetryCount, 0, 3));
+    auto *foldModeCombo = new QComboBox(&dialog);
+    foldModeCombo->addItem(tr("Syntax regions"), QStringLiteral("syntax"));
+    foldModeCombo->addItem(tr("Indentation"), QStringLiteral("indent"));
+    foldModeCombo->addItem(tr("Manual"), QStringLiteral("manual"));
+    int foldModeIndex = foldModeCombo->findData(ToQString(NormalizeFoldMode(_editorSettings.foldMode)));
+    if (foldModeIndex < 0) {
+        foldModeIndex = 0;
+    }
+    foldModeCombo->setCurrentIndex(foldModeIndex);
     auto *restoreSessionOnStartupCheck = new QCheckBox(tr("Restore previous session on startup"), &dialog);
     restoreSessionOnStartupCheck->setChecked(_editorSettings.restoreSessionOnStartup);
     auto *perProjectSessionStorageCheck = new QCheckBox(tr("Use per-project session storage"), &dialog);
@@ -3981,6 +4174,7 @@ void MainWindow::OnPreferences() {
     form->addRow(tr("Formatter overrides:"), formatterOverridesEdit);
     form->addRow(tr("Formatter timeout:"), formatterTimeoutSpin);
     form->addRow(tr("Formatter retries:"), formatterRetrySpin);
+    form->addRow(tr("Code folding mode:"), foldModeCombo);
     form->addRow(QString(), restoreSessionOnStartupCheck);
     form->addRow(QString(), perProjectSessionStorageCheck);
     form->addRow(QString(), autoSaveOnFocusLostCheck);
@@ -4035,6 +4229,7 @@ void MainWindow::OnPreferences() {
     _editorSettings.formatterProfilesByLanguage = std::move(formatterOverrides);
     _editorSettings.formatterTimeoutMs = std::clamp(formatterTimeoutSpin->value(), 1000, 120000);
     _editorSettings.formatterRetryCount = std::clamp(formatterRetrySpin->value(), 0, 3);
+    _editorSettings.foldMode = NormalizeFoldMode(ToUtf8(foldModeCombo->currentData().toString()));
     _editorSettings.restoreSessionOnStartup = restoreSessionOnStartupCheck->isChecked();
     _editorSettings.usePerProjectSessionStorage =
         _editorSettings.restoreSessionOnStartup &&
@@ -4044,6 +4239,7 @@ void MainWindow::OnPreferences() {
     _editorSettings.autoSaveBeforeRun = autoSaveBeforeRunCheck->isChecked();
     _editorSettings.autoSaveIntervalSeconds = autoSaveIntervalSpin->value();
     ApplyEditorSettingsToAllEditors();
+    UpdateFoldActionState();
     UpdateStatusBarWidgetVisibility();
     ScheduleStatusBarDiagnosticsRefresh(CurrentEditor());
     UpdateCursorStatus();
@@ -6336,6 +6532,1056 @@ void MainWindow::OnLspCodeActions() {
     statusBar()->showMessage(tr("Applied baseline code action"), 2000);
 }
 
+void MainWindow::OnInsertSnippet() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+
+    const auto stateIt = _editorStates.find(editor);
+    if (stateIt == _editorStates.end()) {
+        return;
+    }
+
+    const std::vector<std::pair<QString, std::string>> snippets =
+        BuiltInSnippetsForLexer(stateIt->second.lexerName);
+    if (snippets.empty()) {
+        QMessageBox::information(this, tr("Insert Snippet"), tr("No built-in snippets are available."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Insert Snippet"));
+    dialog.resize(640, 420);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *snippetList = new QListWidget(&dialog);
+    auto *preview = new QTextEdit(&dialog);
+    preview->setReadOnly(true);
+    preview->setLineWrapMode(QTextEdit::NoWrap);
+    preview->setMinimumHeight(180);
+
+    for (const auto &[label, body] : snippets) {
+        auto *item = new QListWidgetItem(label, snippetList);
+        item->setData(Qt::UserRole, ToQString(body));
+    }
+    if (snippetList->count() > 0) {
+        snippetList->setCurrentRow(0);
+    }
+
+    const auto refreshPreview = [snippetList, preview]() {
+        QListWidgetItem *item = snippetList->currentItem();
+        preview->setPlainText(item == nullptr ? QString{} : item->data(Qt::UserRole).toString());
+    };
+    refreshPreview();
+
+    layout->addWidget(snippetList, 1);
+    layout->addWidget(preview, 1);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(snippetList, &QListWidget::currentItemChanged, &dialog, [refreshPreview](QListWidgetItem *, QListWidgetItem *) {
+        refreshPreview();
+    });
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    QListWidgetItem *selected = snippetList->currentItem();
+    if (!selected) {
+        return;
+    }
+    const std::string snippetTextUtf8 = ToUtf8(selected->data(Qt::UserRole).toString());
+    const std::string labelUtf8 = ToUtf8(selected->text());
+    if (!InsertSnippetIntoEditor(editor, snippetTextUtf8, labelUtf8)) {
+        QMessageBox::information(this, tr("Insert Snippet"), tr("Unable to insert selected snippet."));
+    }
+}
+
+void MainWindow::OnLspInsertCompletionSnippet() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+
+    const auto stateIt = _editorStates.find(editor);
+    if (stateIt == _editorStates.end()) {
+        return;
+    }
+
+    const auto completions =
+        npp::ui::CollectBaselineCompletionItems(stateIt->second.lexerName, 48);
+    if (completions.empty()) {
+        QMessageBox::information(
+            this,
+            tr("Insert Completion Snippet"),
+            tr("No baseline completion snippets are available for this language."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Completion Snippets (Baseline)"));
+    dialog.resize(700, 420);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *list = new QListWidget(&dialog);
+    auto *preview = new QTextEdit(&dialog);
+    preview->setReadOnly(true);
+    preview->setLineWrapMode(QTextEdit::NoWrap);
+    preview->setMinimumHeight(180);
+
+    for (const auto &item : completions) {
+        const QString title = item.isSnippet
+            ? tr("%1  [snippet]").arg(ToQString(item.label))
+            : ToQString(item.label);
+        auto *listItem = new QListWidgetItem(title, list);
+        listItem->setData(Qt::UserRole, ToQString(item.insertText));
+        listItem->setData(Qt::UserRole + 1, item.isSnippet);
+    }
+    if (list->count() > 0) {
+        list->setCurrentRow(0);
+    }
+
+    const auto refreshPreview = [list, preview]() {
+        QListWidgetItem *item = list->currentItem();
+        preview->setPlainText(item == nullptr ? QString{} : item->data(Qt::UserRole).toString());
+    };
+    refreshPreview();
+
+    layout->addWidget(list, 1);
+    layout->addWidget(preview, 1);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(list, &QListWidget::currentItemChanged, &dialog, [refreshPreview](QListWidgetItem *, QListWidgetItem *) {
+        refreshPreview();
+    });
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    QListWidgetItem *selected = list->currentItem();
+    if (!selected) {
+        return;
+    }
+
+    const std::string insertTextUtf8 = ToUtf8(selected->data(Qt::UserRole).toString());
+    if (!InsertSnippetIntoEditor(editor, insertTextUtf8, "lsp-completion")) {
+        QMessageBox::information(
+            this,
+            tr("Insert Completion Snippet"),
+            tr("Unable to insert selected completion item."));
+    }
+}
+
+void MainWindow::ApplyFoldConfiguration(ScintillaEditBase *editor) {
+    if (!editor) {
+        return;
+    }
+
+    const std::string mode = NormalizeFoldMode(_editorSettings.foldMode);
+    _editorSettings.foldMode = mode;
+
+    editor->send(
+        SCI_SETPROPERTY,
+        reinterpret_cast<uptr_t>("fold.compact"),
+        reinterpret_cast<sptr_t>("1"));
+    editor->send(SCI_SETAUTOMATICFOLD, mode == "syntax"
+        ? (SC_AUTOMATICFOLD_SHOW | SC_AUTOMATICFOLD_CLICK | SC_AUTOMATICFOLD_CHANGE)
+        : SC_AUTOMATICFOLD_CLICK);
+
+    if (mode == "syntax") {
+        editor->send(
+            SCI_SETPROPERTY,
+            reinterpret_cast<uptr_t>("fold"),
+            reinterpret_cast<sptr_t>("1"));
+        editor->send(SCI_COLOURISE, 0, -1);
+    } else if (mode == "indent") {
+        editor->send(
+            SCI_SETPROPERTY,
+            reinterpret_cast<uptr_t>("fold"),
+            reinterpret_cast<sptr_t>("0"));
+        RecomputeIndentFoldLevels(editor);
+    } else {
+        editor->send(
+            SCI_SETPROPERTY,
+            reinterpret_cast<uptr_t>("fold"),
+            reinterpret_cast<sptr_t>("0"));
+    }
+}
+
+void MainWindow::RecomputeIndentFoldLevels(ScintillaEditBase *editor) {
+    if (!editor) {
+        return;
+    }
+
+    const int lineCount = std::max(0, static_cast<int>(editor->send(SCI_GETLINECOUNT)));
+    if (lineCount <= 0) {
+        return;
+    }
+
+    const int tabWidth = std::max(1, _editorSettings.tabWidth);
+    std::vector<int> indentLevels(static_cast<size_t>(lineCount), 0);
+    std::vector<bool> hasContent(static_cast<size_t>(lineCount), false);
+    std::vector<int> nextContentLine(static_cast<size_t>(lineCount), -1);
+
+    for (int line = 0; line < lineCount; ++line) {
+        const int indentationColumns = static_cast<int>(editor->send(SCI_GETLINEINDENTATION, line));
+        indentLevels[static_cast<size_t>(line)] = std::max(0, indentationColumns / tabWidth);
+
+        const sptr_t lineStart = editor->send(SCI_POSITIONFROMLINE, line);
+        const sptr_t lineEnd = editor->send(SCI_GETLINEENDPOSITION, line);
+        for (sptr_t pos = lineStart; pos < lineEnd; ++pos) {
+            const char ch = static_cast<char>(editor->send(SCI_GETCHARAT, pos));
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+                hasContent[static_cast<size_t>(line)] = true;
+                break;
+            }
+        }
+    }
+
+    int next = -1;
+    for (int line = lineCount - 1; line >= 0; --line) {
+        nextContentLine[static_cast<size_t>(line)] = next;
+        if (hasContent[static_cast<size_t>(line)]) {
+            next = line;
+        }
+    }
+
+    for (int line = 0; line < lineCount; ++line) {
+        int level = SC_FOLDLEVELBASE + indentLevels[static_cast<size_t>(line)];
+        if (!hasContent[static_cast<size_t>(line)]) {
+            level |= SC_FOLDLEVELWHITEFLAG;
+        } else {
+            const int nextLine = nextContentLine[static_cast<size_t>(line)];
+            if (nextLine >= 0 &&
+                indentLevels[static_cast<size_t>(nextLine)] > indentLevels[static_cast<size_t>(line)]) {
+                level |= SC_FOLDLEVELHEADERFLAG;
+            }
+        }
+        editor->send(SCI_SETFOLDLEVEL, line, level);
+    }
+}
+
+void MainWindow::UpdateFoldActionState() {
+    const std::string mode = NormalizeFoldMode(_editorSettings.foldMode);
+    _editorSettings.foldMode = mode;
+
+    const auto setChecked = [this](const std::string &id, bool checked) {
+        const auto it = _actionsById.find(id);
+        if (it == _actionsById.end() || !it->second) {
+            return;
+        }
+        QSignalBlocker blocker(it->second);
+        it->second->setChecked(checked);
+    };
+    setChecked("view.fold.mode.syntax", mode == "syntax");
+    setChecked("view.fold.mode.indent", mode == "indent");
+    setChecked("view.fold.mode.manual", mode == "manual");
+
+    const bool hasEditor = CurrentEditor() != nullptr;
+    for (const std::string actionId : {"view.fold.toggleCurrent", "view.fold.all", "view.fold.unfoldAll"}) {
+        const auto actionIt = _actionsById.find(actionId);
+        if (actionIt != _actionsById.end() && actionIt->second) {
+            actionIt->second->setEnabled(hasEditor);
+        }
+    }
+}
+
+void MainWindow::OnToggleFoldCurrent() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+
+    const int line = static_cast<int>(editor->send(
+        SCI_LINEFROMPOSITION,
+        editor->send(SCI_GETCURRENTPOS)));
+    if (line < 0) {
+        return;
+    }
+
+    if (NormalizeFoldMode(_editorSettings.foldMode) == "manual") {
+        const int lineCount = static_cast<int>(editor->send(SCI_GETLINECOUNT));
+        int foldLevel = static_cast<int>(editor->send(SCI_GETFOLDLEVEL, line));
+        const int baseLevel = foldLevel & SC_FOLDLEVELNUMBERMASK;
+        if ((foldLevel & SC_FOLDLEVELHEADERFLAG) == 0) {
+            foldLevel = baseLevel | SC_FOLDLEVELHEADERFLAG;
+            editor->send(SCI_SETFOLDLEVEL, line, foldLevel);
+            if (line + 1 < lineCount) {
+                int nextLevel = static_cast<int>(editor->send(SCI_GETFOLDLEVEL, line + 1));
+                const int nextBase = nextLevel & SC_FOLDLEVELNUMBERMASK;
+                if (nextBase <= baseLevel) {
+                    nextLevel = (baseLevel + 1) | (nextLevel & SC_FOLDLEVELWHITEFLAG);
+                    editor->send(SCI_SETFOLDLEVEL, line + 1, nextLevel);
+                }
+            }
+        }
+    }
+
+    editor->send(SCI_TOGGLEFOLD, line);
+}
+
+void MainWindow::OnFoldAll() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+
+    const int lineCount = std::max(0, static_cast<int>(editor->send(SCI_GETLINECOUNT)));
+    for (int line = 0; line < lineCount; ++line) {
+        const int foldLevel = static_cast<int>(editor->send(SCI_GETFOLDLEVEL, line));
+        if ((foldLevel & SC_FOLDLEVELHEADERFLAG) == 0) {
+            continue;
+        }
+        editor->send(SCI_SETFOLDEXPANDED, line, 0);
+        const int lastChild = static_cast<int>(editor->send(SCI_GETLASTCHILD, line, -1));
+        if (lastChild > line) {
+            editor->send(SCI_HIDELINES, line + 1, lastChild);
+        }
+    }
+    statusBar()->showMessage(tr("Folded all regions"), 1500);
+}
+
+void MainWindow::OnUnfoldAll() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+
+    const int lineCount = std::max(0, static_cast<int>(editor->send(SCI_GETLINECOUNT)));
+    if (lineCount > 0) {
+        editor->send(SCI_SHOWLINES, 0, lineCount - 1);
+    }
+    for (int line = 0; line < lineCount; ++line) {
+        const int foldLevel = static_cast<int>(editor->send(SCI_GETFOLDLEVEL, line));
+        if ((foldLevel & SC_FOLDLEVELHEADERFLAG) != 0) {
+            editor->send(SCI_SETFOLDEXPANDED, line, 1);
+        }
+    }
+    statusBar()->showMessage(tr("Unfolded all regions"), 1500);
+}
+
+void MainWindow::OnSetFoldModeSyntax() {
+    _editorSettings.foldMode = "syntax";
+    for (int index = 0; index < _tabs->count(); ++index) {
+        ApplyFoldConfiguration(EditorAt(index));
+    }
+    ApplyFoldConfiguration(_splitEditor);
+    SaveEditorSettings();
+    UpdateFoldActionState();
+    statusBar()->showMessage(tr("Code folding mode: %1").arg(FoldModeLabel(_editorSettings.foldMode)), 1500);
+}
+
+void MainWindow::OnSetFoldModeIndent() {
+    _editorSettings.foldMode = "indent";
+    for (int index = 0; index < _tabs->count(); ++index) {
+        ApplyFoldConfiguration(EditorAt(index));
+    }
+    ApplyFoldConfiguration(_splitEditor);
+    SaveEditorSettings();
+    UpdateFoldActionState();
+    statusBar()->showMessage(tr("Code folding mode: %1").arg(FoldModeLabel(_editorSettings.foldMode)), 1500);
+}
+
+void MainWindow::OnSetFoldModeManual() {
+    _editorSettings.foldMode = "manual";
+    for (int index = 0; index < _tabs->count(); ++index) {
+        ApplyFoldConfiguration(EditorAt(index));
+    }
+    ApplyFoldConfiguration(_splitEditor);
+    SaveEditorSettings();
+    UpdateFoldActionState();
+    statusBar()->showMessage(tr("Code folding mode: %1").arg(FoldModeLabel(_editorSettings.foldMode)), 1500);
+}
+
+bool MainWindow::InsertSnippetIntoEditor(
+    ScintillaEditBase *editor,
+    const std::string &snippetTextUtf8,
+    const std::string &sourceLabelUtf8) {
+    if (!editor || snippetTextUtf8.empty()) {
+        return false;
+    }
+
+    std::string filePathUtf8;
+    const auto stateIt = _editorStates.find(editor);
+    if (stateIt != _editorStates.end()) {
+        filePathUtf8 = stateIt->second.filePathUtf8;
+    }
+    const npp::ui::BaselineSnippetExpansion expansion =
+        npp::ui::ExpandBaselineSnippet(snippetTextUtf8, filePathUtf8);
+
+    const sptr_t selectionStart = editor->send(SCI_GETSELECTIONSTART);
+    const sptr_t selectionEnd = editor->send(SCI_GETSELECTIONEND);
+    const sptr_t replaceStart = std::min(selectionStart, selectionEnd);
+    const sptr_t replaceEnd = std::max(selectionStart, selectionEnd);
+
+    editor->send(SCI_BEGINUNDOACTION);
+    _applyingSnippetProgrammaticEdit = true;
+    editor->send(SCI_SETTARGETSTART, replaceStart);
+    editor->send(SCI_SETTARGETEND, replaceEnd);
+    editor->sends(
+        SCI_REPLACETARGET,
+        static_cast<sptr_t>(expansion.expandedTextUtf8.size()),
+        expansion.expandedTextUtf8.c_str());
+    _applyingSnippetProgrammaticEdit = false;
+    editor->send(SCI_ENDUNDOACTION);
+
+    const sptr_t insertedEnd = replaceStart + static_cast<sptr_t>(expansion.expandedTextUtf8.size());
+    ActiveSnippetSession session;
+    session.finalCursor = expansion.finalCursor == std::string::npos
+        ? insertedEnd
+        : replaceStart + static_cast<sptr_t>(expansion.finalCursor);
+
+    for (const auto &tabStop : expansion.tabStops) {
+        ActiveSnippetSession::TabStopRange range;
+        range.index = tabStop.index;
+        range.start = static_cast<std::int64_t>(replaceStart) + static_cast<std::int64_t>(tabStop.start);
+        range.end = static_cast<std::int64_t>(replaceStart) + static_cast<std::int64_t>(tabStop.end);
+        range.start = std::clamp(
+            range.start,
+            static_cast<std::int64_t>(replaceStart),
+            static_cast<std::int64_t>(insertedEnd));
+        range.end = std::clamp(
+            range.end,
+            range.start,
+            static_cast<std::int64_t>(insertedEnd));
+        session.stops.push_back(range);
+    }
+    std::sort(session.stops.begin(), session.stops.end(), [](const auto &left, const auto &right) {
+        if (left.index != right.index) {
+            return left.index < right.index;
+        }
+        return left.start < right.start;
+    });
+
+    if (session.stops.empty()) {
+        _snippetSessions.erase(editor);
+        const sptr_t target = static_cast<sptr_t>(std::clamp(
+            session.finalCursor,
+            static_cast<std::int64_t>(replaceStart),
+            static_cast<std::int64_t>(insertedEnd)));
+        editor->send(SCI_SETSEL, target, target);
+    } else {
+        session.currentStop = 0;
+        _snippetSessions.insert_or_assign(editor, session);
+        const auto &firstStop = session.stops.front();
+        editor->send(
+            SCI_SETSEL,
+            static_cast<sptr_t>(firstStop.start),
+            static_cast<sptr_t>(firstStop.end));
+    }
+    editor->send(SCI_SCROLLCARET);
+    statusBar()->showMessage(
+        tr("Inserted snippet: %1").arg(ToQString(sourceLabelUtf8.empty() ? "snippet" : sourceLabelUtf8)),
+        1500);
+    return true;
+}
+
+bool MainWindow::AdvanceSnippetTabStop(ScintillaEditBase *editor, bool reverse) {
+    if (!editor) {
+        return false;
+    }
+
+    auto sessionIt = _snippetSessions.find(editor);
+    if (sessionIt == _snippetSessions.end() || sessionIt->second.stops.empty()) {
+        return false;
+    }
+
+    ActiveSnippetSession &session = sessionIt->second;
+    if (reverse) {
+        if (session.currentStop == 0) {
+            return false;
+        }
+        --session.currentStop;
+    } else if (session.currentStop + 1 >= session.stops.size()) {
+        const sptr_t docLength = editor->send(SCI_GETTEXTLENGTH);
+        const sptr_t target = static_cast<sptr_t>(std::clamp(
+            session.finalCursor >= 0 ? session.finalCursor : session.stops.back().end,
+            static_cast<std::int64_t>(0),
+            static_cast<std::int64_t>(docLength)));
+        editor->send(SCI_SETSEL, target, target);
+        editor->send(SCI_SCROLLCARET);
+        _snippetSessions.erase(sessionIt);
+        return true;
+    } else {
+        ++session.currentStop;
+    }
+
+    const auto &range = session.stops[session.currentStop];
+    const sptr_t docLength = editor->send(SCI_GETTEXTLENGTH);
+    const sptr_t start = static_cast<sptr_t>(std::clamp(
+        range.start,
+        static_cast<std::int64_t>(0),
+        static_cast<std::int64_t>(docLength)));
+    const sptr_t end = static_cast<sptr_t>(std::clamp(
+        range.end,
+        static_cast<std::int64_t>(start),
+        static_cast<std::int64_t>(docLength)));
+    editor->send(SCI_SETSEL, start, end);
+    editor->send(SCI_SCROLLCARET);
+    return true;
+}
+
+void MainWindow::ClearSnippetSession(ScintillaEditBase *editor) {
+    if (!editor) {
+        return;
+    }
+    _snippetSessions.erase(editor);
+}
+
+void MainWindow::ToggleBreakpointAtLine(ScintillaEditBase *editor, int lineOneBased) {
+    if (!editor || lineOneBased <= 0) {
+        return;
+    }
+
+    const int lineCount = static_cast<int>(editor->send(SCI_GETLINECOUNT));
+    if (lineOneBased > lineCount) {
+        return;
+    }
+
+    auto &breakpoints = _breakpointsByEditor[editor];
+    bool added = false;
+    const auto existing = breakpoints.find(lineOneBased);
+    if (existing == breakpoints.end()) {
+        breakpoints.insert(lineOneBased);
+        added = true;
+    } else {
+        breakpoints.erase(existing);
+    }
+    if (breakpoints.empty()) {
+        _breakpointsByEditor.erase(editor);
+    }
+    RefreshBreakpointMarkers(editor);
+
+    statusBar()->showMessage(
+        added
+            ? tr("Breakpoint added at line %1").arg(lineOneBased)
+            : tr("Breakpoint removed from line %1").arg(lineOneBased),
+        1500);
+}
+
+void MainWindow::RefreshBreakpointMarkers(ScintillaEditBase *editor) {
+    if (!editor) {
+        return;
+    }
+
+    editor->send(SCI_MARKERDELETEALL, 1);
+    const auto breakpointsIt = _breakpointsByEditor.find(editor);
+    if (breakpointsIt == _breakpointsByEditor.end()) {
+        return;
+    }
+
+    const int lineCount = static_cast<int>(editor->send(SCI_GETLINECOUNT));
+    for (int line : breakpointsIt->second) {
+        if (line <= 0 || line > lineCount) {
+            continue;
+        }
+        editor->send(SCI_MARKERADD, static_cast<uptr_t>(line - 1), 1);
+    }
+}
+
+bool MainWindow::EnsureDebugProcessStarted(const std::string &executablePathUtf8) {
+    if (!executablePathUtf8.empty()) {
+        _debugExecutablePathUtf8 = executablePathUtf8;
+    }
+    if (_debugExecutablePathUtf8.empty()) {
+        return false;
+    }
+
+    const std::filesystem::path executablePath(_debugExecutablePathUtf8);
+    if (!std::filesystem::exists(executablePath)) {
+        QMessageBox::warning(
+            this,
+            tr("Debug"),
+            tr("Executable path does not exist:\n%1").arg(ToQString(_debugExecutablePathUtf8)));
+        return false;
+    }
+
+    if (_debugProcess != nullptr && _debugProcess->state() != QProcess::NotRunning) {
+        return true;
+    }
+    StopDebugProcess();
+
+    _debugProcess = new QProcess(this);
+    _debugProcess->setProcessChannelMode(QProcess::MergedChannels);
+    QStringList args;
+    args << QStringLiteral("--quiet")
+         << QStringLiteral("--interpreter=mi2")
+         << ToQString(_debugExecutablePathUtf8);
+    _debugProcess->start(QStringLiteral("gdb"), args);
+    if (!_debugProcess->waitForStarted(3000)) {
+        QMessageBox::warning(
+            this,
+            tr("Debug"),
+            tr("Failed to start gdb.\nInstall gdb and retry."));
+        StopDebugProcess();
+        return false;
+    }
+
+    std::string response;
+    SendDebugMiCommand("-gdb-set target-async on", &response, 1000);
+    SendDebugMiCommand("-enable-pretty-printing", nullptr, 1000);
+    ApplyDebuggerBreakpoints(nullptr);
+    return true;
+}
+
+bool MainWindow::SendDebugMiCommand(
+    const std::string &commandUtf8,
+    std::string *responseOut,
+    int timeoutMs) {
+    if (_debugProcess == nullptr ||
+        _debugProcess->state() == QProcess::NotRunning ||
+        commandUtf8.empty()) {
+        return false;
+    }
+
+    static int tokenCounter = 1;
+    const int token = tokenCounter++;
+    const QString tokenPrefix = QStringLiteral("%1^").arg(token);
+    const QByteArray commandBytes =
+        QByteArray::number(token) + QByteArray::fromStdString(commandUtf8) + '\n';
+    if (_debugProcess->write(commandBytes) <= 0 || !_debugProcess->waitForBytesWritten(1000)) {
+        return false;
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    QString output;
+    QString resultLine;
+    while (timer.elapsed() < timeoutMs) {
+        if (!_debugProcess->waitForReadyRead(50)) {
+            if (_debugProcess->state() == QProcess::NotRunning) {
+                break;
+            }
+            continue;
+        }
+        output += QString::fromUtf8(_debugProcess->readAll());
+        while (_debugProcess->bytesAvailable() > 0) {
+            output += QString::fromUtf8(_debugProcess->readAll());
+        }
+
+        const QStringList lines = output.split(QLatin1Char('\n'));
+        for (const QString &line : lines) {
+            if (line.startsWith(tokenPrefix)) {
+                resultLine = line.trimmed();
+                break;
+            }
+        }
+        if (!resultLine.isEmpty()) {
+            break;
+        }
+    }
+
+    if (responseOut != nullptr) {
+        *responseOut = ToUtf8(output);
+    }
+    if (resultLine.isEmpty()) {
+        return false;
+    }
+    return !resultLine.startsWith(tokenPrefix + QStringLiteral("error"));
+}
+
+void MainWindow::StopDebugProcess() {
+    if (_debugProcess == nullptr) {
+        return;
+    }
+
+    if (_debugProcess->state() != QProcess::NotRunning) {
+        std::string ignored;
+        SendDebugMiCommand("-gdb-exit", &ignored, 1200);
+        if (!_debugProcess->waitForFinished(1200)) {
+            _debugProcess->terminate();
+            if (!_debugProcess->waitForFinished(1200)) {
+                _debugProcess->kill();
+                _debugProcess->waitForFinished(500);
+            }
+        }
+    }
+
+    delete _debugProcess;
+    _debugProcess = nullptr;
+}
+
+void MainWindow::RefreshDebugWatchValues(std::vector<std::pair<std::string, std::string>> *valuesOut) {
+    if (valuesOut == nullptr) {
+        return;
+    }
+    valuesOut->clear();
+
+    if (_debugProcess == nullptr || _debugProcess->state() == QProcess::NotRunning) {
+        return;
+    }
+
+    const QRegularExpression valueRegex(QStringLiteral("value=\\\"([^\\\"]*)\\\""));
+    const QRegularExpression errorRegex(QStringLiteral("msg=\\\"([^\\\"]*)\\\""));
+    for (const std::string &expression : _debugWatchExpressions) {
+        std::string response;
+        const bool ok = SendDebugMiCommand(
+            std::string("-data-evaluate-expression \"") + EscapeForGdbMiQuoted(expression) + "\"",
+            &response,
+            2000);
+        QString value = tr("<unavailable>");
+        if (ok) {
+            const QString text = ToQString(response);
+            const QRegularExpressionMatch match = valueRegex.match(text);
+            if (match.hasMatch()) {
+                value = match.captured(1);
+            } else {
+                value = tr("<ok>");
+            }
+        } else {
+            const QRegularExpressionMatch errorMatch = errorRegex.match(ToQString(response));
+            if (errorMatch.hasMatch()) {
+                value = errorMatch.captured(1);
+            } else {
+                value = tr("<error>");
+            }
+        }
+        valuesOut->push_back({expression, ToUtf8(value)});
+    }
+}
+
+std::vector<std::pair<std::string, std::string>> MainWindow::CollectDebuggerVariables() {
+    std::vector<std::pair<std::string, std::string>> variables;
+    if (_debugProcess == nullptr || _debugProcess->state() == QProcess::NotRunning) {
+        return variables;
+    }
+
+    std::string response;
+    if (!SendDebugMiCommand("-stack-list-variables --simple-values", &response, 2500)) {
+        return variables;
+    }
+
+    const QRegularExpression variableRegex(
+        QStringLiteral("name=\\\"([^\\\"]+)\\\"[^\\n]*?value=\\\"([^\\\"]*)\\\""));
+    QRegularExpressionMatchIterator it = variableRegex.globalMatch(ToQString(response));
+    while (it.hasNext() && variables.size() < 256) {
+        const QRegularExpressionMatch match = it.next();
+        variables.push_back({ToUtf8(match.captured(1)), ToUtf8(match.captured(2))});
+    }
+    return variables;
+}
+
+void MainWindow::ApplyDebuggerBreakpoints(ScintillaEditBase *editor) {
+    static_cast<void>(editor);
+    if (_debugProcess == nullptr || _debugProcess->state() == QProcess::NotRunning) {
+        return;
+    }
+
+    std::string response;
+    SendDebugMiCommand("-break-delete", &response, 1200);
+
+    for (const auto &[editorPtr, lines] : _breakpointsByEditor) {
+        if (!editorPtr || lines.empty()) {
+            continue;
+        }
+        const auto stateIt = _editorStates.find(editorPtr);
+        if (stateIt == _editorStates.end() || stateIt->second.filePathUtf8.empty()) {
+            continue;
+        }
+
+        const std::string locationPrefix = stateIt->second.filePathUtf8 + ":";
+        for (int line : lines) {
+            std::string ignored;
+            SendDebugMiCommand(
+                std::string("-break-insert \"") +
+                    EscapeForGdbMiQuoted(locationPrefix + std::to_string(line)) +
+                    "\"",
+                &ignored,
+                1800);
+        }
+    }
+}
+
+void MainWindow::OnDebugToggleBreakpoint() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+    const int line = static_cast<int>(editor->send(
+        SCI_LINEFROMPOSITION,
+        editor->send(SCI_GETCURRENTPOS))) + 1;
+    ToggleBreakpointAtLine(editor, line);
+    if (_debugProcess != nullptr && _debugProcess->state() != QProcess::NotRunning) {
+        ApplyDebuggerBreakpoints(editor);
+    }
+}
+
+void MainWindow::OnDebugRun() {
+    std::string executablePathUtf8 = _debugExecutablePathUtf8;
+    if (executablePathUtf8.empty()) {
+        const std::string initialDirectory = CurrentEditorDirectoryUtf8();
+        const QString selectedPath = QFileDialog::getOpenFileName(
+            this,
+            tr("Select Executable to Debug"),
+            ToQString(initialDirectory.empty() ? QDir::homePath().toStdString() : initialDirectory));
+        if (selectedPath.isEmpty()) {
+            return;
+        }
+        executablePathUtf8 = ToUtf8(selectedPath);
+    }
+
+    if (_editorSettings.autoSaveBeforeRun) {
+        AutoSaveDirtyEditors();
+    }
+    if (!EnsureDebugProcessStarted(executablePathUtf8)) {
+        return;
+    }
+
+    ApplyDebuggerBreakpoints(CurrentEditor());
+
+    std::string response;
+    bool ok = SendDebugMiCommand("-exec-continue", &response, 2200);
+    if (!ok) {
+        ok = SendDebugMiCommand("-exec-run", &response, 3000);
+    }
+    if (!ok) {
+        QMessageBox::warning(
+            this,
+            tr("Debug"),
+            tr("Unable to run program in debugger.\n%1").arg(ToQString(response)));
+        return;
+    }
+    statusBar()->showMessage(tr("Debugger running"), 1500);
+}
+
+void MainWindow::OnDebugStop() {
+    if (_debugProcess == nullptr || _debugProcess->state() == QProcess::NotRunning) {
+        statusBar()->showMessage(tr("Debugger is not running"), 1500);
+        return;
+    }
+
+    std::string response;
+    if (!SendDebugMiCommand("-exec-interrupt", &response, 2000)) {
+        SendDebugMiCommand("-exec-abort", &response, 2000);
+    }
+    statusBar()->showMessage(tr("Debugger stopped"), 1500);
+}
+
+void MainWindow::OnDebugStepInto() {
+    if (_debugProcess == nullptr || _debugProcess->state() == QProcess::NotRunning) {
+        QMessageBox::information(this, tr("Debug"), tr("Start the debugger first."));
+        return;
+    }
+    std::string response;
+    if (!SendDebugMiCommand("-exec-step", &response, 2500)) {
+        QMessageBox::warning(
+            this,
+            tr("Debug"),
+            tr("Step-into failed.\n%1").arg(ToQString(response)));
+        return;
+    }
+    statusBar()->showMessage(tr("Stepped into"), 1200);
+}
+
+void MainWindow::OnDebugStepOver() {
+    if (_debugProcess == nullptr || _debugProcess->state() == QProcess::NotRunning) {
+        QMessageBox::information(this, tr("Debug"), tr("Start the debugger first."));
+        return;
+    }
+    std::string response;
+    if (!SendDebugMiCommand("-exec-next", &response, 2500)) {
+        QMessageBox::warning(
+            this,
+            tr("Debug"),
+            tr("Step-over failed.\n%1").arg(ToQString(response)));
+        return;
+    }
+    statusBar()->showMessage(tr("Stepped over"), 1200);
+}
+
+void MainWindow::OnDebugStepOut() {
+    if (_debugProcess == nullptr || _debugProcess->state() == QProcess::NotRunning) {
+        QMessageBox::information(this, tr("Debug"), tr("Start the debugger first."));
+        return;
+    }
+    std::string response;
+    if (!SendDebugMiCommand("-exec-finish", &response, 2500)) {
+        QMessageBox::warning(
+            this,
+            tr("Debug"),
+            tr("Step-out failed.\n%1").arg(ToQString(response)));
+        return;
+    }
+    statusBar()->showMessage(tr("Stepped out"), 1200);
+}
+
+void MainWindow::OnDebugOpenPanel() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Debug Panel (Baseline)"));
+    dialog.resize(880, 680);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *pathLayout = new QHBoxLayout();
+    auto *pathEdit = new QLineEdit(&dialog);
+    pathEdit->setText(ToQString(_debugExecutablePathUtf8));
+    auto *browseButton = new QPushButton(tr("Browse..."), &dialog);
+    auto *startButton = new QPushButton(tr("Start"), &dialog);
+    auto *stopButton = new QPushButton(tr("Stop"), &dialog);
+    auto *refreshButton = new QPushButton(tr("Refresh"), &dialog);
+    pathLayout->addWidget(pathEdit, 1);
+    pathLayout->addWidget(browseButton);
+    pathLayout->addWidget(startButton);
+    pathLayout->addWidget(stopButton);
+    pathLayout->addWidget(refreshButton);
+    layout->addLayout(pathLayout);
+
+    auto *breakpointLabel = new QLabel(tr("Breakpoints"), &dialog);
+    auto *breakpointList = new QListWidget(&dialog);
+    layout->addWidget(breakpointLabel);
+    layout->addWidget(breakpointList, 1);
+
+    auto *watchLayout = new QHBoxLayout();
+    auto *watchEdit = new QLineEdit(&dialog);
+    watchEdit->setPlaceholderText(tr("Watch expression"));
+    auto *watchAddButton = new QPushButton(tr("Add Watch"), &dialog);
+    auto *watchRemoveButton = new QPushButton(tr("Remove Selected"), &dialog);
+    watchLayout->addWidget(watchEdit, 1);
+    watchLayout->addWidget(watchAddButton);
+    watchLayout->addWidget(watchRemoveButton);
+    layout->addLayout(watchLayout);
+
+    auto *watchList = new QListWidget(&dialog);
+    layout->addWidget(watchList, 1);
+
+    auto *variablesLabel = new QLabel(tr("Variables"), &dialog);
+    auto *variablesText = new QTextEdit(&dialog);
+    variablesText->setReadOnly(true);
+    variablesText->setLineWrapMode(QTextEdit::NoWrap);
+    variablesText->setMinimumHeight(110);
+    layout->addWidget(variablesLabel);
+    layout->addWidget(variablesText);
+
+    auto *watchValuesLabel = new QLabel(tr("Watch Values"), &dialog);
+    auto *watchValuesText = new QTextEdit(&dialog);
+    watchValuesText->setReadOnly(true);
+    watchValuesText->setLineWrapMode(QTextEdit::NoWrap);
+    watchValuesText->setMinimumHeight(110);
+    layout->addWidget(watchValuesLabel);
+    layout->addWidget(watchValuesText);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+
+    const auto refreshBreakpoints = [this, breakpointList]() {
+        breakpointList->clear();
+        for (const auto &[editor, lines] : _breakpointsByEditor) {
+            if (!editor) {
+                continue;
+            }
+            const auto stateIt = _editorStates.find(editor);
+            const std::string pathUtf8 =
+                stateIt == _editorStates.end() ? std::string{} : stateIt->second.filePathUtf8;
+            const QString fileDisplay = pathUtf8.empty()
+                ? tr("<unsaved>")
+                : FileNameFromPath(pathUtf8);
+            for (int line : lines) {
+                auto *item = new QListWidgetItem(
+                    tr("%1:%2").arg(fileDisplay).arg(line),
+                    breakpointList);
+                if (!pathUtf8.empty()) {
+                    item->setToolTip(ToQString(pathUtf8));
+                }
+            }
+        }
+    };
+
+    const auto refreshWatchList = [this, watchList]() {
+        watchList->clear();
+        for (const std::string &expression : _debugWatchExpressions) {
+            watchList->addItem(ToQString(expression));
+        }
+    };
+
+    const auto refreshValues = [this, variablesText, watchValuesText]() {
+        const auto variables = CollectDebuggerVariables();
+        QStringList variableLines;
+        for (const auto &[name, value] : variables) {
+            variableLines << tr("%1 = %2").arg(ToQString(name), ToQString(value));
+        }
+        variablesText->setPlainText(variableLines.join(QLatin1Char('\n')));
+
+        std::vector<std::pair<std::string, std::string>> watchValues;
+        RefreshDebugWatchValues(&watchValues);
+        QStringList watchLines;
+        for (const auto &[expression, value] : watchValues) {
+            watchLines << tr("%1 = %2").arg(ToQString(expression), ToQString(value));
+        }
+        watchValuesText->setPlainText(watchLines.join(QLatin1Char('\n')));
+    };
+
+    connect(browseButton, &QPushButton::clicked, &dialog, [this, pathEdit]() {
+        const QString selected = QFileDialog::getOpenFileName(
+            this,
+            tr("Select Executable to Debug"),
+            pathEdit->text().isEmpty() ? QDir::homePath() : pathEdit->text());
+        if (!selected.isEmpty()) {
+            pathEdit->setText(selected);
+        }
+    });
+    connect(startButton, &QPushButton::clicked, &dialog, [this, pathEdit, refreshValues, refreshBreakpoints]() {
+        const std::string executablePathUtf8 = ToUtf8(pathEdit->text().trimmed());
+        if (executablePathUtf8.empty()) {
+            QMessageBox::information(this, tr("Debug"), tr("Select an executable first."));
+            return;
+        }
+        if (!EnsureDebugProcessStarted(executablePathUtf8)) {
+            return;
+        }
+        ApplyDebuggerBreakpoints(nullptr);
+        refreshBreakpoints();
+        refreshValues();
+        statusBar()->showMessage(tr("Debugger started"), 1500);
+    });
+    connect(stopButton, &QPushButton::clicked, &dialog, [this, refreshValues]() {
+        StopDebugProcess();
+        refreshValues();
+        statusBar()->showMessage(tr("Debugger stopped"), 1500);
+    });
+    connect(refreshButton, &QPushButton::clicked, &dialog, [refreshValues]() {
+        refreshValues();
+    });
+    connect(watchAddButton, &QPushButton::clicked, &dialog, [this, watchEdit, refreshWatchList, refreshValues]() {
+        const std::string expression = TrimAsciiWhitespace(ToUtf8(watchEdit->text()));
+        if (expression.empty()) {
+            return;
+        }
+        if (std::find(_debugWatchExpressions.begin(), _debugWatchExpressions.end(), expression) ==
+            _debugWatchExpressions.end()) {
+            _debugWatchExpressions.push_back(expression);
+        }
+        watchEdit->clear();
+        refreshWatchList();
+        refreshValues();
+    });
+    connect(watchRemoveButton, &QPushButton::clicked, &dialog, [this, watchList, refreshWatchList, refreshValues]() {
+        QListWidgetItem *current = watchList->currentItem();
+        if (!current) {
+            return;
+        }
+        const std::string expression = ToUtf8(current->text());
+        _debugWatchExpressions.erase(
+            std::remove(_debugWatchExpressions.begin(), _debugWatchExpressions.end(), expression),
+            _debugWatchExpressions.end());
+        refreshWatchList();
+        refreshValues();
+    });
+
+    refreshBreakpoints();
+    refreshWatchList();
+    refreshValues();
+    dialog.exec();
+}
+
 void MainWindow::SetCurrentEditorManualLexer(const std::string &lexerName) {
     ScintillaEditBase *editor = CurrentEditor();
     if (!editor) {
@@ -6381,6 +7627,7 @@ void MainWindow::UpdateLanguageActionState() {
         "language.lsp.symbols",
         "language.lsp.rename",
         "language.lsp.codeActions",
+        "language.lsp.insertCompletionSnippet",
     };
 
     const auto setLanguageActionsEnabled = [this, &languageActionIds](bool enabled) {
@@ -7333,6 +8580,8 @@ void MainWindow::LoadEditorSettings() {
         obj.value(QStringLiteral("formatterRetryCount")).toInt(1),
         0,
         3);
+    _editorSettings.foldMode = NormalizeFoldMode(
+        ToUtf8(obj.value(QStringLiteral("foldMode")).toString(QStringLiteral("syntax"))));
     _editorSettings.splitViewMode = std::clamp(
         obj.value(QStringLiteral("splitViewMode")).toInt(kSplitModeDisabled),
         kSplitModeDisabled,
@@ -7525,6 +8774,9 @@ void MainWindow::SaveEditorSettings() const {
     settingsObject.insert(
         QStringLiteral("formatterRetryCount"),
         std::clamp(_editorSettings.formatterRetryCount, 0, 3));
+    settingsObject.insert(
+        QStringLiteral("foldMode"),
+        ToQString(NormalizeFoldMode(_editorSettings.foldMode)));
     settingsObject.insert(QStringLiteral("splitViewMode"), _editorSettings.splitViewMode);
     settingsObject.insert(QStringLiteral("minimapEnabled"), _editorSettings.minimapEnabled);
     settingsObject.insert(QStringLiteral("fileBrowserVisible"), _editorSettings.fileBrowserVisible);
@@ -7622,6 +8874,7 @@ void MainWindow::ApplyEditorSettings(ScintillaEditBase *editor) {
     editor->send(SCI_SETTABWIDTH, _editorSettings.tabWidth);
     editor->send(SCI_SETWRAPMODE, _editorSettings.wrapEnabled ? SC_WRAP_WORD : SC_WRAP_NONE);
     editor->send(SCI_SETMARGINWIDTHN, 0, _editorSettings.showLineNumbers ? LineNumberMarginWidth(editor) : 0);
+    ApplyFoldConfiguration(editor);
 }
 
 void MainWindow::ApplyTheme(ScintillaEditBase *editor) {
@@ -7811,6 +9064,7 @@ void MainWindow::ApplyLexerByName(ScintillaEditBase *editor, const std::string &
 
     ApplyTheme(editor);
     ApplyLexerStyles(editor, lexerName);
+    ApplyFoldConfiguration(editor);
     editor->send(SCI_COLOURISE, 0, -1);
 }
 

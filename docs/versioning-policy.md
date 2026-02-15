@@ -2,36 +2,29 @@
 
 > **Linux-only fork notice:** This repository and its releases target Linux only. For the original Windows Notepad++ application, visit [notepad-plus-plus.org](https://notepad-plus-plus.org/).
 
-Last updated: 2026-02-14
+Last updated: 2026-02-15
 
 ## Current release phase
 
-This repository is in pre-1.0 migration status.
+This repository is in post-GA stable release status.
 
-- Repository lifecycle state: **promoted from incubator** (effective `v0.10.0-rc.4`).
-- Recommended version range: `0.x.y`
+- Repository lifecycle state: **promoted from incubator** (effective `v0.10.0-rc.4`), with GA completed at `v1.0.0`.
+- Recommended version range: `1.x.y`
 - Stable tag format: `v<major>.<minor>.<patch>`
 - Pre-release tag format: `v<major>.<minor>.<patch>-<channel>.<n>`
-  - Example: `v0.8.0-beta.1`
+  - Example: `v1.3.0-beta.1`
 - Maintenance respin suffixes are allowed for late RC fixes when needed:
-  - Example: `v0.9.9-rc.3a`
+  - Example: `v0.9.9-rc.3a` (historical pre-GA example)
 
 ## Current release direction
 
-- Final alpha release: `v0.7.0-alpha.1`
-- No further alpha releases planned.
-- Latest beta release: `v0.9.0-beta.2` (Phases 10-12 complete).
-- RC train:
-  - `v0.9.3-rc.1` (RC1)
-  - `v0.9.6-rc.2` (RC2)
-  - `v0.9.9-rc.3` (RC3)
-- RC3a maintenance respin: `v0.9.9-rc.3a` (published).
-- RC3b maintenance respin: `v0.9.9-rc.3b` (published).
-- Development prerelease section close: `v0.10.0-beta.3` (Linux integration/distribution).
-- Latest development prerelease before RC4 merge: `v0.10.0-beta.7` (Arch package metadata compatibility fix for package manager installs).
-- Consolidated release candidate: `v0.10.0-rc.4` (merge to `master` + incubator exit).
-- RC3 feature freeze remains the base policy: `docs/feature-freeze-rc3.md`
-- `v1.0.0` remains the target GA tag after continuity and final documentation gates are closed.
+- Historical pre-GA trains remain documented in release notes under `docs/releases/`.
+- GA release: `v1.0.0`.
+- Latest stable release: `v1.2.0`.
+- Active stream progression:
+  - Stream A closed in `v1.1.0`.
+  - Stream B closed in `v1.2.0`.
+  - Stream C is next (`v1.3.x` target).
 
 ## Version increment rules
 

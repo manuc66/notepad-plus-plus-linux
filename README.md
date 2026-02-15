@@ -6,14 +6,19 @@ Linux-native fork and reengineering effort for a first-class Linux Notepad++ exp
 
 ## Project status
 
-- Latest stable release: [`v1.1.0`](https://github.com/RossEngineering/notepad-plus-plus-linux/releases/tag/v1.1.0) (published February 15, 2026).
+- Latest stable release: [`v1.2.0`](https://github.com/RossEngineering/notepad-plus-plus-linux/releases/tag/v1.2.0) (published February 15, 2026).
 - GA baseline (`v1.0.0`) is complete and published.
 - Stream A (`v1.1.x`) scope is delivered:
   - workflow-focused search/replace improvements
   - session templates
   - file browser sidebar
   - source-control baseline
-- Current roadmap focus: Streams B-D (`v1.2.x` to `v1.4.x`) in [`TODO.md`](TODO.md) and [`docs/roadmap.md`](docs/roadmap.md).
+- Stream B (`v1.2.x`) scope is delivered:
+  - snippet engine baseline with tab-stop and variable expansion
+  - LSP completion snippet insertion baseline
+  - code folding modes (syntax, indent, manual)
+  - baseline debug controls and variable/watch panel
+- Current roadmap focus: Streams C-D (`v1.3.x` to `v1.4.x`) in [`TODO.md`](TODO.md) and [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Supported Linux targets
 
@@ -37,7 +42,7 @@ From the latest release page, install one of:
 - `.tar.xz` (portable archive)
 
 Release assets:
-- [`v1.1.0` assets](https://github.com/RossEngineering/notepad-plus-plus-linux/releases/tag/v1.1.0)
+- [`v1.2.0` assets](https://github.com/RossEngineering/notepad-plus-plus-linux/releases/tag/v1.2.0)
 
 ### Option 2: Arch AUR binary package
 
@@ -69,7 +74,7 @@ Full build matrix and presets:
 
 - Active backlog and stream tracking: [`TODO.md`](TODO.md)
 - Milestone roadmap: [`docs/roadmap.md`](docs/roadmap.md)
-- Latest release notes: [`docs/releases/v1.1.0.md`](docs/releases/v1.1.0.md)
+- Latest release notes: [`docs/releases/v1.2.0.md`](docs/releases/v1.2.0.md)
 - Release process: [`docs/release-publishing.md`](docs/release-publishing.md)
 
 ## Architecture and extension platform

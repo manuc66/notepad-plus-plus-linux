@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,7 @@ class QFileSystemModel;
 class QLabel;
 class QModelIndex;
 class QPoint;
+class QProcess;
 class QSplitter;
 class QTabWidget;
 class QTimer;
@@ -92,6 +94,7 @@ private:
 		std::map<std::string, std::string> formatterProfilesByLanguage;
 		int formatterTimeoutMs = 15000;
 		int formatterRetryCount = 1;
+		std::string foldMode = "syntax";
 		int splitViewMode = 0;
 		bool minimapEnabled = false;
 		bool restoreSessionOnStartup = true;
@@ -216,6 +219,7 @@ private:
 	void OnMultiCursorAddCaretBelow();
 	void OnMultiCursorAddNextMatch();
 	void OnMultiCursorSelectAllMatches();
+	void OnInsertSnippet();
 	void OnImportSettings();
 	void OnOpenHelpDocs();
 	void OnOpenHelpWiki();
@@ -239,6 +243,20 @@ private:
 	void OnLspShowDocumentSymbols();
 	void OnLspRenameSymbol();
 	void OnLspCodeActions();
+	void OnLspInsertCompletionSnippet();
+	void OnToggleFoldCurrent();
+	void OnFoldAll();
+	void OnUnfoldAll();
+	void OnSetFoldModeSyntax();
+	void OnSetFoldModeIndent();
+	void OnSetFoldModeManual();
+	void OnDebugToggleBreakpoint();
+	void OnDebugRun();
+	void OnDebugStop();
+	void OnDebugStepInto();
+	void OnDebugStepOver();
+	void OnDebugStepOut();
+	void OnDebugOpenPanel();
 	void OnSetSkin(const std::string &skinId);
 	void OnSetIconVariant(const std::string &iconVariant);
 	void SetCurrentEditorManualLexer(const std::string &lexerName);
@@ -285,6 +303,26 @@ private:
 		const char *trigger,
 		bool force = false);
 	void ApplyLexerStyles(ScintillaEditBase *editor, const std::string &lexerName);
+	void ApplyFoldConfiguration(ScintillaEditBase *editor);
+	void RecomputeIndentFoldLevels(ScintillaEditBase *editor);
+	void UpdateFoldActionState();
+	bool InsertSnippetIntoEditor(
+		ScintillaEditBase *editor,
+		const std::string &snippetTextUtf8,
+		const std::string &sourceLabelUtf8);
+	bool AdvanceSnippetTabStop(ScintillaEditBase *editor, bool reverse = false);
+	void ClearSnippetSession(ScintillaEditBase *editor);
+	void ToggleBreakpointAtLine(ScintillaEditBase *editor, int lineOneBased);
+	void RefreshBreakpointMarkers(ScintillaEditBase *editor);
+	bool EnsureDebugProcessStarted(const std::string &executablePathUtf8);
+	bool SendDebugMiCommand(
+		const std::string &commandUtf8,
+		std::string *responseOut,
+		int timeoutMs = 2000);
+	void StopDebugProcess();
+	void RefreshDebugWatchValues(std::vector<std::pair<std::string, std::string>> *valuesOut);
+	std::vector<std::pair<std::string, std::string>> CollectDebuggerVariables();
+	void ApplyDebuggerBreakpoints(ScintillaEditBase *editor);
 
 	void EnsureConfigRoot();
 	void EnsureBuiltInSkins();
@@ -383,11 +421,26 @@ private:
 	QDockWidget *_fileBrowserDock = nullptr;
 	QTreeView *_fileBrowserTree = nullptr;
 	QFileSystemModel *_fileBrowserModel = nullptr;
+	QProcess *_debugProcess = nullptr;
+
+	struct ActiveSnippetSession {
+		struct TabStopRange {
+			std::int64_t start = 0;
+			std::int64_t end = 0;
+			int index = 0;
+		};
+		std::vector<TabStopRange> stops;
+		size_t currentStop = 0;
+		std::int64_t finalCursor = -1;
+	};
 
 	std::map<ScintillaEditBase *, EditorState> _editorStates;
 	std::map<ScintillaEditBase *, std::uint64_t> _lspSessionByEditor;
 	std::map<ScintillaEditBase *, int> _baselineDiagnosticCountByEditor;
 	std::map<std::string, std::string> _formatterStatusByLanguage;
+	std::map<ScintillaEditBase *, ActiveSnippetSession> _snippetSessions;
+	std::map<ScintillaEditBase *, std::set<int>> _breakpointsByEditor;
+	std::vector<std::string> _debugWatchExpressions;
 	std::map<std::string, QAction *> _actionsById;
 	EditorSettings _editorSettings;
 	ThemeSettings _themeSettings;
@@ -401,8 +454,10 @@ private:
 	bool _hasPersistedSettings = false;
 	bool _closingApplication = false;
 	bool _suppressAutoCloseHandler = false;
+	bool _applyingSnippetProgrammaticEdit = false;
 	QTimer *_crashRecoveryTimer = nullptr;
 	QTimer *_autoSaveTimer = nullptr;
+	std::string _debugExecutablePathUtf8;
 
 	npp::platform::LinuxPathService _pathService;
 	npp::platform::LinuxFileSystemService _fileSystemService;
