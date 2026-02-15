@@ -20,6 +20,7 @@
 #include <sstream>
 
 #include <QAction>
+#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColor>
@@ -30,11 +31,14 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDateTime>
+#include <QDockWidget>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFileSystemModel>
 #include <QFormLayout>
 #include <QGuiApplication>
+#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QIcon>
@@ -52,6 +56,7 @@
 #include <QMouseEvent>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -61,6 +66,7 @@
 #include <QTabWidget>
 #include <QTextEdit>
 #include <QTimer>
+#include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -127,6 +133,13 @@ const std::map<std::string, QKeySequence> &DefaultShortcutMap() {
         {"view.split.vertical", QKeySequence(QStringLiteral("Ctrl+Alt+1"))},
         {"view.split.horizontal", QKeySequence(QStringLiteral("Ctrl+Alt+2"))},
         {"view.minimap.toggle", QKeySequence(QStringLiteral("Ctrl+Alt+M"))},
+        {"view.fileBrowser.toggle", QKeySequence(QStringLiteral("Ctrl+Shift+E"))},
+        {"sourceControl.status", QKeySequence(QStringLiteral("Ctrl+Alt+S"))},
+        {"sourceControl.diffCurrent", QKeySequence(QStringLiteral("Ctrl+Alt+D"))},
+        {"sourceControl.stageCurrent", QKeySequence(QStringLiteral("Ctrl+Alt+G"))},
+        {"sourceControl.unstageCurrent", QKeySequence(QStringLiteral("Ctrl+Alt+U"))},
+        {"sourceControl.blameLine", QKeySequence(QStringLiteral("Ctrl+Alt+B"))},
+        {"sourceControl.discardHunk", QKeySequence(QStringLiteral("Ctrl+Alt+H"))},
         {"help.wiki", QKeySequence(QStringLiteral("F1"))},
     };
     return kShortcuts;
@@ -307,6 +320,287 @@ QString LanguageCsvListString(const std::vector<std::string> &languages) {
         }
     }
     return parts.join(QStringLiteral(", "));
+}
+
+std::vector<std::string> ParseGlobCsvList(const std::string &csv) {
+    std::vector<std::string> globs;
+    std::set<std::string> dedupe;
+    size_t cursor = 0;
+    while (cursor <= csv.size()) {
+        const size_t tokenPos = csv.find_first_of(",;", cursor);
+        const size_t endPos = tokenPos == std::string::npos ? csv.size() : tokenPos;
+        std::string token = TrimAsciiWhitespace(csv.substr(cursor, endPos - cursor));
+        if (!token.empty() && dedupe.insert(token).second) {
+            globs.push_back(token);
+        }
+        if (tokenPos == std::string::npos) {
+            break;
+        }
+        cursor = tokenPos + 1;
+    }
+    return globs;
+}
+
+void AppendRecentValue(std::vector<std::string> *history, const std::string &value, size_t maxEntries) {
+    if (history == nullptr) {
+        return;
+    }
+    const std::string trimmed = TrimAsciiWhitespace(value);
+    if (trimmed.empty()) {
+        return;
+    }
+    history->erase(
+        std::remove_if(
+            history->begin(),
+            history->end(),
+            [&trimmed](const std::string &entry) { return entry == trimmed; }),
+        history->end());
+    history->insert(history->begin(), trimmed);
+    if (history->size() > maxEntries) {
+        history->resize(maxEntries);
+    }
+}
+
+bool PathMatchesIncludeGlobs(const std::string &pathUtf8, const std::vector<std::string> &globs) {
+    if (globs.empty()) {
+        return true;
+    }
+    QStringList patterns;
+    for (const std::string &glob : globs) {
+        patterns.append(QString::fromStdString(glob));
+    }
+    const QString fileName = QFileInfo(QString::fromStdString(pathUtf8)).fileName();
+    return QDir::match(patterns, fileName);
+}
+
+int CountOccurrencesInText(
+    const std::string &textUtf8,
+    const std::string &needleUtf8,
+    const std::string &needleLowerUtf8,
+    bool matchCase) {
+    if (needleUtf8.empty()) {
+        return 0;
+    }
+    int count = 0;
+    if (matchCase) {
+        size_t cursor = 0;
+        while (cursor < textUtf8.size()) {
+            const size_t pos = textUtf8.find(needleUtf8, cursor);
+            if (pos == std::string::npos) {
+                break;
+            }
+            ++count;
+            cursor = pos + needleUtf8.size();
+        }
+        return count;
+    }
+
+    const std::string textLower = AsciiLower(textUtf8);
+    size_t cursor = 0;
+    while (cursor < textLower.size()) {
+        const size_t pos = textLower.find(needleLowerUtf8, cursor);
+        if (pos == std::string::npos) {
+            break;
+        }
+        ++count;
+        cursor = pos + needleLowerUtf8.size();
+    }
+    return count;
+}
+
+int ReplaceAllOccurrencesInText(
+    std::string *textUtf8,
+    const std::string &needleUtf8,
+    const std::string &replacementUtf8,
+    const std::string &needleLowerUtf8,
+    bool matchCase) {
+    if (textUtf8 == nullptr || needleUtf8.empty()) {
+        return 0;
+    }
+
+    int replaced = 0;
+    if (matchCase) {
+        size_t cursor = 0;
+        while (cursor < textUtf8->size()) {
+            const size_t pos = textUtf8->find(needleUtf8, cursor);
+            if (pos == std::string::npos) {
+                break;
+            }
+            textUtf8->replace(pos, needleUtf8.size(), replacementUtf8);
+            ++replaced;
+            cursor = pos + replacementUtf8.size();
+        }
+        return replaced;
+    }
+
+    std::string lowerText = AsciiLower(*textUtf8);
+    const std::string replacementLower = AsciiLower(replacementUtf8);
+    size_t cursor = 0;
+    while (cursor < lowerText.size()) {
+        const size_t pos = lowerText.find(needleLowerUtf8, cursor);
+        if (pos == std::string::npos) {
+            break;
+        }
+        textUtf8->replace(pos, needleUtf8.size(), replacementUtf8);
+        lowerText.replace(pos, needleUtf8.size(), replacementLower);
+        ++replaced;
+        cursor = pos + replacementUtf8.size();
+    }
+    return replaced;
+}
+
+struct SessionTemplateFile {
+    std::string relativePathUtf8;
+    std::string contentUtf8;
+};
+
+struct SessionTemplateDefinition {
+    std::string id;
+    QString label;
+    QString description;
+    std::vector<SessionTemplateFile> files;
+};
+
+const std::vector<SessionTemplateDefinition> &SessionTemplateDefinitions() {
+    static const std::vector<SessionTemplateDefinition> kTemplates = {
+        SessionTemplateDefinition{
+            "notes-workspace",
+            QStringLiteral("Notes Workspace"),
+            QStringLiteral("Daily notes workspace with quick capture and backlog files."),
+            {
+                SessionTemplateFile{
+                    "README.md",
+                    "# Notes Workspace\n\nThis workspace is optimized for daily notes and quick capture.\n"},
+                SessionTemplateFile{
+                    "notes/today.md",
+                    "# Today\n\n- \n"},
+                SessionTemplateFile{
+                    "notes/backlog.md",
+                    "# Backlog\n\n- \n"},
+            }},
+        SessionTemplateDefinition{
+            "python-cli",
+            QStringLiteral("Python CLI Project"),
+            QStringLiteral("Minimal Python command-line app with tests and package metadata."),
+            {
+                SessionTemplateFile{
+                    "README.md",
+                    "# Python CLI Project\n\n## Run\n\n```bash\npython -m src.main\n```\n"},
+                SessionTemplateFile{
+                    "requirements.txt",
+                    ""},
+                SessionTemplateFile{
+                    "src/main.py",
+                    "def main() -> int:\n    print(\"Hello from Notepad++ Linux\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n"},
+                SessionTemplateFile{
+                    "tests/test_main.py",
+                    "from src.main import main\n\n\ndef test_main_returns_zero() -> None:\n    assert main() == 0\n"},
+            }},
+        SessionTemplateDefinition{
+            "cpp-cmake",
+            QStringLiteral("C++ CMake Project"),
+            QStringLiteral("Small C++ project skeleton using CMake and an include/src layout."),
+            {
+                SessionTemplateFile{
+                    "CMakeLists.txt",
+                    "cmake_minimum_required(VERSION 3.16)\nproject(sample LANGUAGES CXX)\n\nset(CMAKE_CXX_STANDARD 17)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\n\nadd_executable(sample src/main.cpp)\ntarget_include_directories(sample PRIVATE include)\n"},
+                SessionTemplateFile{
+                    "include/app.h",
+                    "#pragma once\n\nint run_app();\n"},
+                SessionTemplateFile{
+                    "src/app.cpp",
+                    "#include \"app.h\"\n\nint run_app() {\n    return 0;\n}\n"},
+                SessionTemplateFile{
+                    "src/main.cpp",
+                    "#include \"app.h\"\n\nint main() {\n    return run_app();\n}\n"},
+            }},
+        SessionTemplateDefinition{
+            "web-static",
+            QStringLiteral("Static Web Project"),
+            QStringLiteral("Simple static site scaffold with HTML, CSS, and JavaScript."),
+            {
+                SessionTemplateFile{
+                    "index.html",
+                    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n  <title>Notepad++ Linux Web Template</title>\n  <link rel=\"stylesheet\" href=\"styles/main.css\" />\n</head>\n<body>\n  <h1>It works</h1>\n  <script src=\"scripts/app.js\"></script>\n</body>\n</html>\n"},
+                SessionTemplateFile{
+                    "styles/main.css",
+                    "body {\n  margin: 2rem;\n  font-family: sans-serif;\n}\n"},
+                SessionTemplateFile{
+                    "scripts/app.js",
+                    "console.log(\"Notepad++ Linux web template ready\");\n"},
+            }},
+    };
+    return kTemplates;
+}
+
+const SessionTemplateDefinition *FindSessionTemplateDefinition(const std::string &id) {
+    const auto &templates = SessionTemplateDefinitions();
+    const auto it = std::find_if(templates.begin(), templates.end(), [&id](const SessionTemplateDefinition &entry) {
+        return entry.id == id;
+    });
+    return it == templates.end() ? nullptr : &(*it);
+}
+
+struct GitDiffHunk {
+    int newStartLine = 1;
+    int newLineCount = 0;
+    std::vector<std::string> lines;
+};
+
+bool ParseGitDiffHunks(
+    const QString &diffText,
+    QString *fileHeaderOut,
+    std::vector<GitDiffHunk> *hunksOut) {
+    if (fileHeaderOut == nullptr || hunksOut == nullptr) {
+        return false;
+    }
+    fileHeaderOut->clear();
+    hunksOut->clear();
+
+    const QStringList lines = diffText.split('\n', Qt::KeepEmptyParts);
+    GitDiffHunk currentHunk;
+    bool inHunk = false;
+    for (const QString &line : lines) {
+        if (line.startsWith(QStringLiteral("@@ "))) {
+            if (inHunk) {
+                hunksOut->push_back(currentHunk);
+                currentHunk = GitDiffHunk{};
+            }
+            inHunk = true;
+            currentHunk.lines.push_back(line.toStdString());
+
+            QRegularExpression headerRegex(QStringLiteral("^@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,(\\d+))? @@"));
+            const QRegularExpressionMatch match = headerRegex.match(line);
+            if (match.hasMatch()) {
+                currentHunk.newStartLine = match.captured(1).toInt();
+                currentHunk.newLineCount = match.captured(2).isEmpty() ? 1 : match.captured(2).toInt();
+            }
+            continue;
+        }
+
+        if (!inHunk) {
+            if (!fileHeaderOut->isEmpty()) {
+                *fileHeaderOut += QLatin1Char('\n');
+            }
+            *fileHeaderOut += line;
+            continue;
+        }
+
+        currentHunk.lines.push_back(line.toStdString());
+    }
+
+    if (inHunk) {
+        hunksOut->push_back(currentHunk);
+    }
+    return !hunksOut->empty();
+}
+
+bool HunkTouchesLine(const GitDiffHunk &hunk, int lineNumberOneBased) {
+    if (hunk.newLineCount <= 0) {
+        return lineNumberOneBased == hunk.newStartLine || lineNumberOneBased == (hunk.newStartLine - 1);
+    }
+    return lineNumberOneBased >= hunk.newStartLine &&
+        lineNumberOneBased < (hunk.newStartLine + hunk.newLineCount);
 }
 
 std::string NormalizeFormatterProfile(std::string profile) {
@@ -882,6 +1176,13 @@ MainWindow::MainWindow(bool safeModeNoExtensions, QWidget *parent)
     InitializeLspServers();
     LoadEditorSettings();
     UpdateStatusBarWidgetVisibility();
+    if (_fileBrowserDock) {
+        _fileBrowserDock->setVisible(_editorSettings.fileBrowserVisible);
+    }
+    const auto fileBrowserActionIt = _actionsById.find("view.fileBrowser.toggle");
+    if (fileBrowserActionIt != _actionsById.end() && fileBrowserActionIt->second) {
+        fileBrowserActionIt->second->setChecked(_editorSettings.fileBrowserVisible);
+    }
     ApplyWindowIconFromSettings();
     ApplySplitViewModeFromSettings();
     ApplyMinimapStateFromSettings();
@@ -1031,6 +1332,7 @@ void MainWindow::BuildUi() {
     BuildTabs();
     BuildActions();
     BuildMenus();
+    BuildFileBrowserDock();
     BuildStatusBar();
 }
 
@@ -1039,6 +1341,11 @@ void MainWindow::BuildMenus() {
     fileMenu->addAction(_actionsById.at("file.new"));
     fileMenu->addAction(_actionsById.at("file.open"));
     fileMenu->addAction(_actionsById.at("file.reload"));
+    QMenu *sessionTemplatesMenu = fileMenu->addMenu(tr("Session Templates"));
+    sessionTemplatesMenu->addAction(_actionsById.at("file.sessionTemplate.notes"));
+    sessionTemplatesMenu->addAction(_actionsById.at("file.sessionTemplate.pythonCli"));
+    sessionTemplatesMenu->addAction(_actionsById.at("file.sessionTemplate.cppCmake"));
+    sessionTemplatesMenu->addAction(_actionsById.at("file.sessionTemplate.web"));
     fileMenu->addSeparator();
     fileMenu->addAction(_actionsById.at("file.save"));
     fileMenu->addAction(_actionsById.at("file.saveAs"));
@@ -1125,6 +1432,18 @@ void MainWindow::BuildMenus() {
     layoutPresetMenu->addAction(_actionsById.at("view.layout.coding"));
     layoutPresetMenu->addAction(_actionsById.at("view.layout.writing"));
     layoutPresetMenu->addAction(_actionsById.at("view.layout.debugging"));
+    viewMenu->addAction(_actionsById.at("view.fileBrowser.toggle"));
+
+    QMenu *sourceControlMenu = menuBar()->addMenu(tr("&Source Control"));
+    sourceControlMenu->addAction(_actionsById.at("sourceControl.status"));
+    sourceControlMenu->addAction(_actionsById.at("sourceControl.diffCurrent"));
+    sourceControlMenu->addSeparator();
+    sourceControlMenu->addAction(_actionsById.at("sourceControl.stageCurrent"));
+    sourceControlMenu->addAction(_actionsById.at("sourceControl.unstageCurrent"));
+    sourceControlMenu->addAction(_actionsById.at("sourceControl.discardHunk"));
+    sourceControlMenu->addSeparator();
+    sourceControlMenu->addAction(_actionsById.at("sourceControl.blameLine"));
+    sourceControlMenu->addAction(_actionsById.at("sourceControl.openRoot"));
 
     QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
     helpMenu->addAction(_actionsById.at("help.docs"));
@@ -1175,6 +1494,22 @@ void MainWindow::BuildActions() {
     registerAction("file.new", tr("New Tab"), [this]() { NewTab(); });
     registerAction("file.open", tr("Open..."), [this]() { OpenFile(); });
     registerAction("file.reload", tr("Reload"), [this]() { ReloadCurrentFile(); });
+    registerAction(
+        "file.sessionTemplate.notes",
+        tr("Notes Workspace"),
+        [this]() { OnCreateSessionTemplate("notes-workspace"); });
+    registerAction(
+        "file.sessionTemplate.pythonCli",
+        tr("Python CLI Project"),
+        [this]() { OnCreateSessionTemplate("python-cli"); });
+    registerAction(
+        "file.sessionTemplate.cppCmake",
+        tr("C++ CMake Project"),
+        [this]() { OnCreateSessionTemplate("cpp-cmake"); });
+    registerAction(
+        "file.sessionTemplate.web",
+        tr("Static Web Project"),
+        [this]() { OnCreateSessionTemplate("web-static"); });
     registerAction("file.save", tr("Save"), [this]() { SaveCurrentFile(); });
     registerAction("file.saveAs", tr("Save As..."), [this]() { SaveCurrentFileAs(); });
     registerAction("tab.close", tr("Close Tab"), [this]() { CloseTab(); });
@@ -1257,6 +1592,7 @@ void MainWindow::BuildActions() {
     registerAction("view.layout.coding", tr("Coding"), [this]() { OnWorkspacePresetCoding(); });
     registerAction("view.layout.writing", tr("Writing"), [this]() { OnWorkspacePresetWriting(); });
     registerAction("view.layout.debugging", tr("Debugging"), [this]() { OnWorkspacePresetDebugging(); });
+    registerAction("view.fileBrowser.toggle", tr("Show File Browser"), [this]() { OnToggleFileBrowser(); });
     _actionsById.at("view.skin.light")->setCheckable(true);
     _actionsById.at("view.skin.dark")->setCheckable(true);
     _actionsById.at("view.skin.dusk")->setCheckable(true);
@@ -1269,7 +1605,18 @@ void MainWindow::BuildActions() {
     _actionsById.at("view.split.vertical")->setCheckable(true);
     _actionsById.at("view.split.horizontal")->setCheckable(true);
     _actionsById.at("view.minimap.toggle")->setCheckable(true);
+    _actionsById.at("view.fileBrowser.toggle")->setCheckable(true);
     _actionsById.at("view.split.none")->setChecked(true);
+
+    registerAction("sourceControl.status", tr("Repository Status"), [this]() { OnGitStatus(); });
+    registerAction("sourceControl.diffCurrent", tr("Diff Current File"), [this]() { OnGitDiffCurrentFile(); });
+    registerAction("sourceControl.stageCurrent", tr("Stage Current File"), [this]() { OnGitStageCurrentFile(); });
+    registerAction("sourceControl.unstageCurrent", tr("Unstage Current File"), [this]() { OnGitUnstageCurrentFile(); });
+    registerAction("sourceControl.blameLine", tr("Blame Current Line"), [this]() { OnGitBlameCurrentLine(); });
+    registerAction("sourceControl.discardHunk", tr("Discard Current Hunk"), [this]() { OnGitDiscardCurrentHunk(); });
+    registerAction("sourceControl.openRoot", tr("Open Repository Root in File Browser"), [this]() {
+        OnOpenFileBrowserRootFromCurrentFile();
+    });
 
     registerAction(
         "tools.shortcuts.open",
@@ -1398,6 +1745,67 @@ void MainWindow::BuildTabs() {
     });
 
     setCentralWidget(_centralHost);
+}
+
+void MainWindow::BuildFileBrowserDock() {
+    _fileBrowserDock = new QDockWidget(tr("File Browser"), this);
+    _fileBrowserDock->setObjectName(QStringLiteral("FileBrowserDock"));
+    _fileBrowserDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+
+    auto *dockHost = new QWidget(_fileBrowserDock);
+    auto *dockLayout = new QVBoxLayout(dockHost);
+    dockLayout->setContentsMargins(6, 6, 6, 6);
+    dockLayout->setSpacing(6);
+
+    auto *filterEdit = new QLineEdit(dockHost);
+    filterEdit->setPlaceholderText(tr("Filter (e.g. *.cpp,*.h)"));
+    filterEdit->setClearButtonEnabled(true);
+    dockLayout->addWidget(filterEdit);
+
+    _fileBrowserModel = new QFileSystemModel(_fileBrowserDock);
+    _fileBrowserModel->setResolveSymlinks(true);
+    _fileBrowserModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::AllDirs);
+    _fileBrowserModel->setNameFilterDisables(false);
+
+    _fileBrowserTree = new QTreeView(dockHost);
+    _fileBrowserTree->setModel(_fileBrowserModel);
+    _fileBrowserTree->setHeaderHidden(false);
+    _fileBrowserTree->setAlternatingRowColors(true);
+    _fileBrowserTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    _fileBrowserTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    _fileBrowserTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    _fileBrowserTree->header()->setStretchLastSection(false);
+    _fileBrowserTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    _fileBrowserTree->hideColumn(1);
+    _fileBrowserTree->hideColumn(2);
+    _fileBrowserTree->hideColumn(3);
+    dockLayout->addWidget(_fileBrowserTree);
+
+    _fileBrowserDock->setWidget(dockHost);
+    addDockWidget(Qt::LeftDockWidgetArea, _fileBrowserDock);
+    _fileBrowserDock->hide();
+
+    connect(filterEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        ApplyFileBrowserNameFilter(text);
+    });
+    connect(_fileBrowserTree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
+        OpenFileFromFileBrowserIndex(index);
+    });
+    connect(_fileBrowserTree, &QTreeView::customContextMenuRequested, this, [this](const QPoint &pos) {
+        ShowFileBrowserContextMenu(pos);
+    });
+    connect(_fileBrowserDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        const auto actionIt = _actionsById.find("view.fileBrowser.toggle");
+        if (actionIt != _actionsById.end() && actionIt->second) {
+            QSignalBlocker blocker(actionIt->second);
+            actionIt->second->setChecked(visible);
+        }
+        _editorSettings.fileBrowserVisible = visible;
+        SaveEditorSettings();
+    });
+
+    RefreshFileBrowserRoot();
+    ApplyFileBrowserNameFilter(QString{});
 }
 
 ScintillaEditBase *MainWindow::CreateEditor() {
@@ -2009,16 +2417,48 @@ void MainWindow::OnReplace() {
 }
 
 void MainWindow::OnFindInFiles() {
+    struct SearchLineHit {
+        int lineNumber = 0;
+        std::string textUtf8;
+        int lineMatchCount = 0;
+    };
+    struct FileSearchResult {
+        std::string pathUtf8;
+        std::vector<SearchLineHit> lineHits;
+        int matchCount = 0;
+        int replacementCount = 0;
+        bool writeFailed = false;
+        std::string writeError;
+    };
+
+    enum class SearchOperation {
+        kFindOnly = 0,
+        kReplaceInFiles,
+    };
+    SearchOperation operation = SearchOperation::kFindOnly;
+
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Find in Files"));
+
+    std::vector<SavedSearchProfile> savedProfiles = _editorSettings.savedSearchProfiles;
 
     auto *layout = new QVBoxLayout(&dialog);
     auto *form = new QFormLayout();
 
+    auto *profileCombo = new QComboBox(&dialog);
+    profileCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    profileCombo->setMinimumContentsLength(24);
+    auto *saveProfileButton = new QPushButton(tr("Save Current"), &dialog);
+    auto *deleteProfileButton = new QPushButton(tr("Delete"), &dialog);
+    auto *profileLayout = new QHBoxLayout();
+    profileLayout->addWidget(profileCombo);
+    profileLayout->addWidget(saveProfileButton);
+    profileLayout->addWidget(deleteProfileButton);
+
     auto *needleEdit = new QLineEdit(&dialog);
     needleEdit->setText(ToQString(_lastFindUtf8));
+    auto *replacementEdit = new QLineEdit(&dialog);
 
-    auto *folderEdit = new QLineEdit(&dialog);
     QString defaultRoot = QDir::homePath();
     ScintillaEditBase *editor = CurrentEditor();
     if (editor) {
@@ -2028,30 +2468,192 @@ void MainWindow::OnFindInFiles() {
                 std::filesystem::path(stateIt->second.filePathUtf8).parent_path().string());
         }
     }
-    folderEdit->setText(defaultRoot);
+    auto *folderCombo = new QComboBox(&dialog);
+    folderCombo->setEditable(true);
+    folderCombo->addItem(defaultRoot);
+    for (const std::string &historyScope : _editorSettings.searchScopeHistory) {
+        const QString historyValue = ToQString(historyScope);
+        if (!historyValue.isEmpty() && historyValue != defaultRoot) {
+            folderCombo->addItem(historyValue);
+        }
+    }
+    folderCombo->setCurrentText(defaultRoot);
+
+    auto *includeGlobsCombo = new QComboBox(&dialog);
+    includeGlobsCombo->setEditable(true);
+    includeGlobsCombo->addItem(QStringLiteral("*"));
+    for (const std::string &historyGlobs : _editorSettings.searchIncludePatternHistory) {
+        const QString historyValue = ToQString(historyGlobs);
+        if (!historyValue.isEmpty() && includeGlobsCombo->findText(historyValue) < 0) {
+            includeGlobsCombo->addItem(historyValue);
+        }
+    }
+    includeGlobsCombo->setCurrentText(QStringLiteral("*"));
 
     auto *browseButton = new QPushButton(tr("Browse..."), &dialog);
     auto *folderLayout = new QHBoxLayout();
-    folderLayout->addWidget(folderEdit);
+    folderLayout->addWidget(folderCombo);
     folderLayout->addWidget(browseButton);
 
     auto *matchCaseCheck = new QCheckBox(tr("Match case"), &dialog);
+    auto *groupByFileCheck = new QCheckBox(tr("Group results by file"), &dialog);
+    groupByFileCheck->setChecked(true);
 
+    form->addRow(tr("Saved search:"), profileLayout);
     form->addRow(tr("Find what:"), needleEdit);
+    form->addRow(tr("Replace with:"), replacementEdit);
     form->addRow(tr("Folder:"), folderLayout);
+    form->addRow(tr("Include files:"), includeGlobsCombo);
     form->addRow(QString(), matchCaseCheck);
+    form->addRow(QString(), groupByFileCheck);
     layout->addLayout(form);
 
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    const auto refreshProfileCombo = [&savedProfiles, profileCombo]() {
+        profileCombo->clear();
+        profileCombo->addItem(QObject::tr("(none)"));
+        for (const SavedSearchProfile &profile : savedProfiles) {
+            profileCombo->addItem(MainWindow::ToQString(profile.name));
+        }
+        profileCombo->setCurrentIndex(0);
+    };
+
+    const auto applyProfileToInputs = [&savedProfiles,
+                                       profileCombo,
+                                       needleEdit,
+                                       replacementEdit,
+                                       folderCombo,
+                                       includeGlobsCombo,
+                                       matchCaseCheck,
+                                       groupByFileCheck]() {
+        const int profileIndex = profileCombo->currentIndex() - 1;
+        if (profileIndex < 0 || profileIndex >= static_cast<int>(savedProfiles.size())) {
+            return;
+        }
+        const SavedSearchProfile &profile = savedProfiles[static_cast<size_t>(profileIndex)];
+        needleEdit->setText(MainWindow::ToQString(profile.needleUtf8));
+        replacementEdit->setText(MainWindow::ToQString(profile.replacementUtf8));
+        folderCombo->setCurrentText(MainWindow::ToQString(profile.scopePathUtf8));
+        includeGlobsCombo->setCurrentText(
+            profile.includeGlobsCsv.empty() ? QStringLiteral("*") : MainWindow::ToQString(profile.includeGlobsCsv));
+        matchCaseCheck->setChecked(profile.matchCase);
+        groupByFileCheck->setChecked(profile.groupByFile);
+    };
+
+    refreshProfileCombo();
+    connect(profileCombo, &QComboBox::currentIndexChanged, &dialog, [&applyProfileToInputs](int) {
+        applyProfileToInputs();
+    });
+    connect(saveProfileButton, &QPushButton::clicked, &dialog, [this,
+                                                                &savedProfiles,
+                                                                profileCombo,
+                                                                needleEdit,
+                                                                replacementEdit,
+                                                                folderCombo,
+                                                                includeGlobsCombo,
+                                                                matchCaseCheck,
+                                                                groupByFileCheck,
+                                                                &refreshProfileCombo]() {
+        const std::string needle = ToUtf8(needleEdit->text());
+        if (TrimAsciiWhitespace(needle).empty()) {
+            QMessageBox::information(this, tr("Saved Searches"), tr("Enter a search term before saving a profile."));
+            return;
+        }
+        bool ok = false;
+        QString suggestedName = profileCombo->currentIndex() > 0
+            ? profileCombo->currentText()
+            : tr("Search Profile");
+        const QString profileName = QInputDialog::getText(
+            this,
+            tr("Save Search Profile"),
+            tr("Profile name:"),
+            QLineEdit::Normal,
+            suggestedName,
+            &ok);
+        if (!ok) {
+            return;
+        }
+        const std::string nameUtf8 = TrimAsciiWhitespace(ToUtf8(profileName));
+        if (nameUtf8.empty()) {
+            QMessageBox::warning(this, tr("Saved Searches"), tr("Profile name cannot be empty."));
+            return;
+        }
+
+        SavedSearchProfile profile;
+        profile.name = nameUtf8;
+        profile.needleUtf8 = needle;
+        profile.replacementUtf8 = ToUtf8(replacementEdit->text());
+        profile.scopePathUtf8 = TrimAsciiWhitespace(ToUtf8(folderCombo->currentText()));
+        profile.includeGlobsCsv = TrimAsciiWhitespace(ToUtf8(includeGlobsCombo->currentText()));
+        if (profile.includeGlobsCsv.empty()) {
+            profile.includeGlobsCsv = "*";
+        }
+        profile.matchCase = matchCaseCheck->isChecked();
+        profile.groupByFile = groupByFileCheck->isChecked();
+
+        const auto existingIt = std::find_if(
+            savedProfiles.begin(),
+            savedProfiles.end(),
+            [&nameUtf8](const SavedSearchProfile &entry) { return entry.name == nameUtf8; });
+        if (existingIt == savedProfiles.end()) {
+            savedProfiles.push_back(profile);
+        } else {
+            *existingIt = profile;
+        }
+        std::sort(savedProfiles.begin(), savedProfiles.end(), [](const SavedSearchProfile &left, const SavedSearchProfile &right) {
+            return left.name < right.name;
+        });
+
+        _editorSettings.savedSearchProfiles = savedProfiles;
+        SaveEditorSettings();
+        refreshProfileCombo();
+        const int index = profileCombo->findText(ToQString(nameUtf8));
+        if (index >= 0) {
+            profileCombo->setCurrentIndex(index);
+        }
+        statusBar()->showMessage(tr("Saved search profile '%1'.").arg(ToQString(nameUtf8)), 2000);
+    });
+    connect(deleteProfileButton, &QPushButton::clicked, &dialog, [this, &savedProfiles, profileCombo, &refreshProfileCombo]() {
+        const int profileIndex = profileCombo->currentIndex() - 1;
+        if (profileIndex < 0 || profileIndex >= static_cast<int>(savedProfiles.size())) {
+            QMessageBox::information(this, tr("Saved Searches"), tr("Select a saved profile to delete."));
+            return;
+        }
+        const std::string nameUtf8 = savedProfiles[static_cast<size_t>(profileIndex)].name;
+        const auto choice = QMessageBox::question(
+            this,
+            tr("Delete Search Profile"),
+            tr("Delete saved profile '%1'?").arg(ToQString(nameUtf8)),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (choice != QMessageBox::Yes) {
+            return;
+        }
+        savedProfiles.erase(savedProfiles.begin() + profileIndex);
+        _editorSettings.savedSearchProfiles = savedProfiles;
+        SaveEditorSettings();
+        refreshProfileCombo();
+        statusBar()->showMessage(tr("Deleted search profile '%1'.").arg(ToQString(nameUtf8)), 2000);
+    });
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    QPushButton *findButton = buttons->addButton(tr("Find"), QDialogButtonBox::AcceptRole);
+    QPushButton *replaceButton = buttons->addButton(tr("Replace in Files"), QDialogButtonBox::ActionRole);
+    connect(findButton, &QPushButton::clicked, &dialog, [&dialog, &operation]() {
+        operation = SearchOperation::kFindOnly;
+        dialog.accept();
+    });
+    connect(replaceButton, &QPushButton::clicked, &dialog, [&dialog, &operation]() {
+        operation = SearchOperation::kReplaceInFiles;
+        dialog.accept();
+    });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(browseButton, &QPushButton::clicked, &dialog, [this, folderEdit]() {
+    connect(browseButton, &QPushButton::clicked, &dialog, [this, folderCombo]() {
         const QString selected = QFileDialog::getExistingDirectory(
             this,
             tr("Select Search Root"),
-            folderEdit->text());
+            folderCombo->currentText());
         if (!selected.isEmpty()) {
-            folderEdit->setText(selected);
+            folderCombo->setCurrentText(selected);
         }
     });
     layout->addWidget(buttons);
@@ -2060,13 +2662,51 @@ void MainWindow::OnFindInFiles() {
         return;
     }
 
-    const std::string needleUtf8 = ToUtf8(needleEdit->text());
-    const std::string rootPathUtf8 = ToUtf8(folderEdit->text());
+    const std::string needleUtf8 = TrimAsciiWhitespace(ToUtf8(needleEdit->text()));
+    const std::string replacementUtf8 = ToUtf8(replacementEdit->text());
+    const std::string rootPathUtf8 = TrimAsciiWhitespace(ToUtf8(folderCombo->currentText()));
+    std::string includeGlobsCsv = TrimAsciiWhitespace(ToUtf8(includeGlobsCombo->currentText()));
+    if (includeGlobsCsv.empty()) {
+        includeGlobsCsv = "*";
+    }
+    const std::vector<std::string> includeGlobs = ParseGlobCsvList(includeGlobsCsv);
+    const bool groupByFile = groupByFileCheck->isChecked();
+
     if (needleUtf8.empty() || rootPathUtf8.empty()) {
         return;
     }
 
+    const bool isReplaceInFiles = operation == SearchOperation::kReplaceInFiles;
+    if (isReplaceInFiles && replacementUtf8.empty()) {
+        const auto choice = QMessageBox::question(
+            this,
+            tr("Replace in Files"),
+            tr("Replacement text is empty. Continue and delete matched text?"),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (choice != QMessageBox::Yes) {
+            return;
+        }
+    }
+    if (isReplaceInFiles) {
+        const auto confirm = QMessageBox::warning(
+            this,
+            tr("Replace in Files"),
+            tr("This operation modifies files under:\n%1\n\nContinue?")
+                .arg(ToQString(rootPathUtf8)),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (confirm != QMessageBox::Yes) {
+            return;
+        }
+    }
+
     _lastFindUtf8 = needleUtf8;
+    AppendRecentValue(&_editorSettings.searchScopeHistory, rootPathUtf8, 12);
+    AppendRecentValue(&_editorSettings.searchIncludePatternHistory, includeGlobsCsv, 12);
+    _editorSettings.savedSearchProfiles = savedProfiles;
+    SaveEditorSettings();
+
     npp::platform::ListDirectoryOptions listOptions;
     listOptions.recursive = true;
     listOptions.includeDirectories = false;
@@ -2082,11 +2722,19 @@ void MainWindow::OnFindInFiles() {
 
     const bool matchCase = matchCaseCheck->isChecked();
     const std::string needleCmp = matchCase ? needleUtf8 : AsciiLower(needleUtf8);
+    std::vector<FileSearchResult> fileResults;
+    fileResults.reserve(64);
+    int totalMatches = 0;
+    int totalReplacements = 0;
+    int writeFailures = 0;
+    constexpr int kMaxReportedLineHits = 500;
+    int reportedLineHits = 0;
 
-    std::ostringstream report;
-    int matchCount = 0;
-    constexpr int kMaxReportedMatches = 500;
     for (const std::string &path : *listed.value) {
+        if (!PathMatchesIncludeGlobs(path, includeGlobs)) {
+            continue;
+        }
+
         const auto contentOr = _fileSystemService.ReadTextFile(path);
         if (!contentOr.ok()) {
             continue;
@@ -2098,35 +2746,121 @@ void MainWindow::OnFindInFiles() {
             continue;
         }
 
+        FileSearchResult fileResult;
+        fileResult.pathUtf8 = path;
         std::istringstream stream(utf8Content);
         std::string line;
         int lineNumber = 0;
         while (std::getline(stream, line)) {
             ++lineNumber;
-            const std::string lineCmp = matchCase ? line : AsciiLower(line);
-            if (lineCmp.find(needleCmp) == std::string::npos) {
+            const int lineMatches = CountOccurrencesInText(line, needleUtf8, needleCmp, matchCase);
+            if (lineMatches <= 0) {
                 continue;
             }
-
-            ++matchCount;
-            if (matchCount <= kMaxReportedMatches) {
-                report << path << ":" << lineNumber << ": " << line << "\n";
+            fileResult.matchCount += lineMatches;
+            if (reportedLineHits < kMaxReportedLineHits) {
+                SearchLineHit lineHit;
+                lineHit.lineNumber = lineNumber;
+                lineHit.textUtf8 = line;
+                lineHit.lineMatchCount = lineMatches;
+                fileResult.lineHits.push_back(std::move(lineHit));
+                ++reportedLineHits;
             }
         }
+
+        if (fileResult.matchCount <= 0) {
+            continue;
+        }
+
+        totalMatches += fileResult.matchCount;
+        if (isReplaceInFiles) {
+            std::string updatedContentUtf8 = utf8Content;
+            const int replacements = ReplaceAllOccurrencesInText(
+                &updatedContentUtf8,
+                needleUtf8,
+                replacementUtf8,
+                needleCmp,
+                matchCase);
+            fileResult.replacementCount = replacements;
+            totalReplacements += replacements;
+
+            if (replacements > 0) {
+                npp::platform::WriteFileOptions writeOptions;
+                writeOptions.atomic = true;
+                const int eolMode = DetectDominantEolMode(utf8Content);
+                const std::string encoded = EncodeForWrite(updatedContentUtf8, fileEncoding, eolMode);
+                const auto writeStatus = _fileSystemService.WriteTextFile(path, encoded, writeOptions);
+                if (!writeStatus.ok()) {
+                    fileResult.writeFailed = true;
+                    fileResult.writeError = writeStatus.message;
+                    ++writeFailures;
+                }
+            }
+        }
+
+        fileResults.push_back(std::move(fileResult));
     }
 
-    if (matchCount == 0) {
+    if (totalMatches == 0) {
         QMessageBox::information(this, tr("Find in Files"), tr("No matches found."));
         return;
     }
 
-    if (matchCount > kMaxReportedMatches) {
-        report << "\n... output truncated after " << kMaxReportedMatches << " matches.\n";
+    std::ostringstream report;
+    int emittedLines = 0;
+    for (const FileSearchResult &result : fileResults) {
+        if (groupByFile) {
+            report << result.pathUtf8 << " (matches: " << result.matchCount;
+            if (isReplaceInFiles) {
+                report << ", replaced: " << result.replacementCount;
+                if (result.writeFailed) {
+                    report << ", write failed";
+                }
+            }
+            report << ")\n";
+            for (const SearchLineHit &hit : result.lineHits) {
+                report << "  " << hit.lineNumber << ": " << hit.textUtf8 << "\n";
+                ++emittedLines;
+                if (emittedLines >= kMaxReportedLineHits) {
+                    break;
+                }
+            }
+            if (result.writeFailed) {
+                report << "  ! write error: " << result.writeError << "\n";
+            }
+            report << "\n";
+        } else {
+            for (const SearchLineHit &hit : result.lineHits) {
+                report << result.pathUtf8 << ":" << hit.lineNumber << ": " << hit.textUtf8 << "\n";
+                ++emittedLines;
+                if (emittedLines >= kMaxReportedLineHits) {
+                    break;
+                }
+            }
+            if (result.writeFailed) {
+                report << result.pathUtf8 << ": write error: " << result.writeError << "\n";
+            }
+        }
+        if (emittedLines >= kMaxReportedLineHits) {
+            break;
+        }
+    }
+    if (emittedLines >= kMaxReportedLineHits) {
+        report << "\n... output truncated after " << kMaxReportedLineHits << " matching line(s).\n";
+    }
+    if (isReplaceInFiles) {
+        report << "\nSummary: replaced " << totalReplacements << " occurrence(s) across "
+               << fileResults.size() << " file(s).";
+        if (writeFailures > 0) {
+            report << " Write failures: " << writeFailures << ".";
+        }
     }
 
     QDialog resultsDialog(this);
     resultsDialog.resize(900, 600);
-    resultsDialog.setWindowTitle(tr("Find in Files Results (%1 matches)").arg(matchCount));
+    const QString operationLabel = isReplaceInFiles ? tr("Replace in Files") : tr("Find in Files");
+    resultsDialog.setWindowTitle(
+        tr("%1 Results (%2 matches)").arg(operationLabel).arg(totalMatches));
     auto *resultsLayout = new QVBoxLayout(&resultsDialog);
     auto *resultsText = new QTextEdit(&resultsDialog);
     resultsText->setReadOnly(true);
@@ -2137,6 +2871,146 @@ void MainWindow::OnFindInFiles() {
     connect(closeButtons, &QDialogButtonBox::accepted, &resultsDialog, &QDialog::accept);
     resultsLayout->addWidget(closeButtons);
     resultsDialog.exec();
+}
+
+void MainWindow::OnCreateSessionTemplate(const std::string &templateId) {
+    const SessionTemplateDefinition *templateDefinition = FindSessionTemplateDefinition(templateId);
+    if (templateDefinition == nullptr) {
+        QMessageBox::warning(this, tr("Session Template"), tr("Unknown session template."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Create Session from Template"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *description = new QLabel(
+        tr("%1\n\n%2").arg(templateDefinition->label, templateDefinition->description),
+        &dialog);
+    description->setWordWrap(true);
+    layout->addWidget(description);
+
+    auto *form = new QFormLayout();
+    auto *rootPathEdit = new QLineEdit(&dialog);
+    QString defaultRoot = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (defaultRoot.isEmpty()) {
+        defaultRoot = QDir::homePath();
+    }
+    if (ScintillaEditBase *editor = CurrentEditor()) {
+        const auto stateIt = _editorStates.find(editor);
+        if (stateIt != _editorStates.end() && !stateIt->second.filePathUtf8.empty()) {
+            defaultRoot = QString::fromStdString(
+                std::filesystem::path(stateIt->second.filePathUtf8).parent_path().string());
+        }
+    }
+    rootPathEdit->setText(defaultRoot);
+    auto *browseButton = new QPushButton(tr("Browse..."), &dialog);
+    auto *rootPathLayout = new QHBoxLayout();
+    rootPathLayout->addWidget(rootPathEdit);
+    rootPathLayout->addWidget(browseButton);
+
+    auto *replaceSessionCheck = new QCheckBox(tr("Replace current open session tabs"), &dialog);
+    replaceSessionCheck->setChecked(true);
+    auto *projectSessionCheck = new QCheckBox(tr("Enable per-project session storage for this root"), &dialog);
+    projectSessionCheck->setChecked(true);
+
+    form->addRow(tr("Project root:"), rootPathLayout);
+    form->addRow(QString(), replaceSessionCheck);
+    form->addRow(QString(), projectSessionCheck);
+    layout->addLayout(form);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(browseButton, &QPushButton::clicked, &dialog, [this, rootPathEdit]() {
+        const QString selected = QFileDialog::getExistingDirectory(
+            this,
+            tr("Select Project Root"),
+            rootPathEdit->text());
+        if (!selected.isEmpty()) {
+            rootPathEdit->setText(selected);
+        }
+    });
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const std::string rootPathUtf8 = TrimAsciiWhitespace(ToUtf8(rootPathEdit->text()));
+    if (rootPathUtf8.empty()) {
+        QMessageBox::warning(this, tr("Session Template"), tr("Project root cannot be empty."));
+        return;
+    }
+
+    std::filesystem::path rootPath(rootPathUtf8);
+    rootPath = rootPath.lexically_normal();
+
+    int createdFiles = 0;
+    int existingFiles = 0;
+    std::vector<std::string> templatePaths;
+    templatePaths.reserve(templateDefinition->files.size());
+    for (const SessionTemplateFile &templateFile : templateDefinition->files) {
+        const std::filesystem::path targetPath = rootPath / std::filesystem::path(templateFile.relativePathUtf8);
+        const std::string targetPathUtf8 = targetPath.lexically_normal().string();
+        const auto exists = _fileSystemService.Exists(targetPathUtf8);
+        if (exists.ok() && *exists.value) {
+            ++existingFiles;
+            templatePaths.push_back(targetPathUtf8);
+            continue;
+        }
+
+        npp::platform::WriteFileOptions options;
+        options.atomic = true;
+        options.createParentDirs = true;
+        const auto writeStatus = _fileSystemService.WriteTextFile(targetPathUtf8, templateFile.contentUtf8, options);
+        if (!writeStatus.ok()) {
+            QMessageBox::warning(
+                this,
+                tr("Session Template"),
+                    tr("Failed to create %1:\n%2")
+                    .arg(ToQString(targetPathUtf8))
+                    .arg(ToQString(writeStatus.message)));
+            return;
+        }
+        ++createdFiles;
+        templatePaths.push_back(targetPathUtf8);
+    }
+
+    if (replaceSessionCheck->isChecked()) {
+        for (int index = _tabs->count() - 1; index >= 0; --index) {
+            if (!CloseTabAt(index)) {
+                statusBar()->showMessage(tr("Session template cancelled."), 2000);
+                return;
+            }
+        }
+    }
+
+    int openedTabs = 0;
+    for (const std::string &pathUtf8 : templatePaths) {
+        if (OpenPathFromCli(ToQString(pathUtf8))) {
+            ++openedTabs;
+        }
+    }
+    if (openedTabs <= 0) {
+        QMessageBox::warning(
+            this,
+            tr("Session Template"),
+            tr("Template files were created but could not be opened."));
+        return;
+    }
+
+    if (projectSessionCheck->isChecked()) {
+        _editorSettings.usePerProjectSessionStorage = true;
+        _editorSettings.lastProjectSessionRootUtf8 = rootPath.string();
+    }
+    SaveEditorSettings();
+    SaveSession();
+    statusBar()->showMessage(
+        tr("Applied '%1' template (%2 created, %3 existing).")
+            .arg(templateDefinition->label)
+            .arg(createdFiles)
+            .arg(existingFiles),
+        3500);
 }
 
 void MainWindow::OnGoToLine() {
@@ -2368,6 +3242,329 @@ bool MainWindow::ShouldFormatOnSaveForLexer(const std::string &lexerName) const 
 
 void MainWindow::OnFormatDocument() {
     FormatEditorWithAvailableFormatter(CurrentEditor(), true, nullptr);
+}
+
+void MainWindow::OnToggleFileBrowser() {
+    if (!_fileBrowserDock) {
+        return;
+    }
+    const bool visible = !_fileBrowserDock->isVisible();
+    _fileBrowserDock->setVisible(visible);
+    _editorSettings.fileBrowserVisible = visible;
+    SaveEditorSettings();
+}
+
+void MainWindow::OnRefreshFileBrowser() {
+    if (!_fileBrowserDock || !_fileBrowserModel) {
+        return;
+    }
+    RefreshFileBrowserRoot();
+}
+
+void MainWindow::OnOpenFileBrowserRootFromCurrentFile() {
+    std::string rootPathUtf8 = CurrentEditorDirectoryUtf8();
+    if (rootPathUtf8.empty()) {
+        rootPathUtf8 = DetermineProjectSessionRootFromOpenTabs();
+    }
+    if (!rootPathUtf8.empty()) {
+        const std::string repoRoot = DetermineGitRepositoryRootUtf8(rootPathUtf8);
+        if (!repoRoot.empty()) {
+            rootPathUtf8 = repoRoot;
+        }
+    }
+    if (rootPathUtf8.empty()) {
+        rootPathUtf8 = ToUtf8(QDir::homePath());
+    }
+    RefreshFileBrowserRoot(ToQString(rootPathUtf8));
+    if (_fileBrowserDock) {
+        _fileBrowserDock->setVisible(true);
+    }
+}
+
+void MainWindow::OpenFileFromFileBrowserIndex(const QModelIndex &index) {
+    if (!_fileBrowserModel || !_fileBrowserTree || !index.isValid()) {
+        return;
+    }
+
+    const QModelIndex sourceIndex = index.model() == _fileBrowserModel ? index : QModelIndex{};
+    if (!sourceIndex.isValid()) {
+        return;
+    }
+
+    const QString path = _fileBrowserModel->filePath(sourceIndex);
+    if (path.isEmpty()) {
+        return;
+    }
+    const QFileInfo info(path);
+    if (info.isDir()) {
+        _fileBrowserTree->setExpanded(sourceIndex, !_fileBrowserTree->isExpanded(sourceIndex));
+        return;
+    }
+
+    OpenPathFromCli(path);
+}
+
+void MainWindow::ShowFileBrowserContextMenu(const QPoint &pos) {
+    if (!_fileBrowserTree || !_fileBrowserModel) {
+        return;
+    }
+
+    const QModelIndex index = _fileBrowserTree->indexAt(pos);
+    const QString selectedPath = index.isValid() ? _fileBrowserModel->filePath(index) : QString{};
+    const QFileInfo selectedInfo(selectedPath);
+    const QString selectedDirectory = selectedInfo.isDir()
+        ? selectedPath
+        : selectedInfo.absolutePath();
+    const QString fallbackDirectory = _fileBrowserModel->rootPath().isEmpty()
+        ? QDir::homePath()
+        : _fileBrowserModel->rootPath();
+    const QString workingDirectory = selectedDirectory.isEmpty() ? fallbackDirectory : selectedDirectory;
+
+    QMenu menu(this);
+    QAction *openAction = menu.addAction(tr("Open"));
+    QAction *newFileAction = menu.addAction(tr("New File..."));
+    QAction *newFolderAction = menu.addAction(tr("New Folder..."));
+    QAction *renameAction = menu.addAction(tr("Rename..."));
+    QAction *moveAction = menu.addAction(tr("Move..."));
+    QAction *deleteAction = menu.addAction(tr("Delete..."));
+    menu.addSeparator();
+    QAction *refreshAction = menu.addAction(tr("Refresh"));
+
+    openAction->setEnabled(index.isValid());
+    renameAction->setEnabled(index.isValid());
+    moveAction->setEnabled(index.isValid());
+    deleteAction->setEnabled(index.isValid());
+
+    QAction *chosen = menu.exec(_fileBrowserTree->viewport()->mapToGlobal(pos));
+    if (!chosen) {
+        return;
+    }
+
+    if (chosen == openAction) {
+        OpenFileFromFileBrowserIndex(index);
+        return;
+    }
+
+    if (chosen == refreshAction) {
+        RefreshFileBrowserRoot();
+        return;
+    }
+
+    if (chosen == newFileAction) {
+        bool ok = false;
+        const QString fileName = QInputDialog::getText(
+            this,
+            tr("Create File"),
+            tr("File name:"),
+            QLineEdit::Normal,
+            QStringLiteral("untitled.txt"),
+            &ok);
+        if (!ok) {
+            return;
+        }
+        const QString trimmed = fileName.trimmed();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        const QString targetPath = QDir(workingDirectory).filePath(trimmed);
+        npp::platform::WriteFileOptions options;
+        options.atomic = true;
+        options.createParentDirs = true;
+        const npp::platform::Status writeStatus = _fileSystemService.WriteTextFile(ToUtf8(targetPath), "", options);
+        if (!writeStatus.ok()) {
+            QMessageBox::warning(
+                this,
+                tr("File Browser"),
+                tr("Unable to create file:\n%1").arg(ToQString(writeStatus.message)));
+            return;
+        }
+        RefreshFileBrowserRoot();
+        OpenPathFromCli(targetPath);
+        return;
+    }
+
+    if (chosen == newFolderAction) {
+        bool ok = false;
+        const QString folderName = QInputDialog::getText(
+            this,
+            tr("Create Folder"),
+            tr("Folder name:"),
+            QLineEdit::Normal,
+            QStringLiteral("new-folder"),
+            &ok);
+        if (!ok) {
+            return;
+        }
+        const QString trimmed = folderName.trimmed();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        const QString targetPath = QDir(workingDirectory).filePath(trimmed);
+        const npp::platform::Status createStatus = _fileSystemService.CreateDirectories(ToUtf8(targetPath));
+        if (!createStatus.ok()) {
+            QMessageBox::warning(
+                this,
+                tr("File Browser"),
+                tr("Unable to create folder:\n%1").arg(ToQString(createStatus.message)));
+            return;
+        }
+        RefreshFileBrowserRoot();
+        return;
+    }
+
+    if (chosen == renameAction || chosen == moveAction) {
+        if (!index.isValid()) {
+            return;
+        }
+        const QString currentPath = _fileBrowserModel->filePath(index);
+        if (currentPath.isEmpty()) {
+            return;
+        }
+        QString targetPath;
+        if (chosen == renameAction) {
+            bool ok = false;
+            const QString renamed = QInputDialog::getText(
+                this,
+                tr("Rename"),
+                tr("New name:"),
+                QLineEdit::Normal,
+                QFileInfo(currentPath).fileName(),
+                &ok);
+            if (!ok) {
+                return;
+            }
+            const QString trimmed = renamed.trimmed();
+            if (trimmed.isEmpty()) {
+                return;
+            }
+            targetPath = QDir(QFileInfo(currentPath).absolutePath()).filePath(trimmed);
+        } else {
+            if (selectedInfo.isDir()) {
+                const QString pickedDir = QFileDialog::getExistingDirectory(
+                    this,
+                    tr("Move Folder To"),
+                    QFileInfo(currentPath).absolutePath());
+                if (pickedDir.isEmpty()) {
+                    return;
+                }
+                targetPath = QDir(pickedDir).filePath(selectedInfo.fileName());
+            } else {
+                targetPath = QFileDialog::getSaveFileName(
+                    this,
+                    tr("Move File To"),
+                    currentPath);
+                if (targetPath.isEmpty()) {
+                    return;
+                }
+            }
+        }
+        if (targetPath == currentPath) {
+            return;
+        }
+        const npp::platform::Status renameStatus =
+            _fileSystemService.RenameReplace(ToUtf8(currentPath), ToUtf8(targetPath));
+        if (!renameStatus.ok()) {
+            QMessageBox::warning(
+                this,
+                tr("File Browser"),
+                tr("Unable to move/rename path:\n%1").arg(ToQString(renameStatus.message)));
+            return;
+        }
+        RefreshFileBrowserRoot();
+        return;
+    }
+
+    if (chosen == deleteAction) {
+        if (!index.isValid()) {
+            return;
+        }
+        const QString currentPath = _fileBrowserModel->filePath(index);
+        if (currentPath.isEmpty()) {
+            return;
+        }
+        const QFileInfo info(currentPath);
+        const auto confirm = QMessageBox::question(
+            this,
+            tr("Delete"),
+            info.isDir()
+                ? tr("Delete folder and all contents?\n%1").arg(currentPath)
+                : tr("Delete file?\n%1").arg(currentPath),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (confirm != QMessageBox::Yes) {
+            return;
+        }
+
+        if (info.isDir()) {
+            std::error_code ec;
+            std::filesystem::remove_all(std::filesystem::path(ToUtf8(currentPath)), ec);
+            if (ec) {
+                QMessageBox::warning(
+                    this,
+                    tr("File Browser"),
+                    tr("Unable to delete folder:\n%1").arg(QString::fromStdString(ec.message())));
+                return;
+            }
+        } else {
+            const npp::platform::Status removeStatus = _fileSystemService.RemoveFile(ToUtf8(currentPath));
+            if (!removeStatus.ok()) {
+                QMessageBox::warning(
+                    this,
+                    tr("File Browser"),
+                    tr("Unable to delete file:\n%1").arg(ToQString(removeStatus.message)));
+                return;
+            }
+        }
+        RefreshFileBrowserRoot();
+    }
+}
+
+void MainWindow::ApplyFileBrowserNameFilter(const QString &filterText) {
+    if (!_fileBrowserModel) {
+        return;
+    }
+    const std::string filterUtf8 = TrimAsciiWhitespace(ToUtf8(filterText));
+    const std::vector<std::string> globs = ParseGlobCsvList(filterUtf8);
+    QStringList filters;
+    if (globs.empty()) {
+        filters << QStringLiteral("*");
+    } else {
+        for (const std::string &glob : globs) {
+            filters << ToQString(glob);
+        }
+    }
+    _fileBrowserModel->setNameFilters(filters);
+}
+
+void MainWindow::RefreshFileBrowserRoot(const QString &preferredRoot) {
+    if (!_fileBrowserModel || !_fileBrowserTree) {
+        return;
+    }
+
+    QString root = preferredRoot.trimmed();
+    if (root.isEmpty()) {
+        std::string rootUtf8 = DetermineProjectSessionRootFromOpenTabs();
+        if (rootUtf8.empty()) {
+            rootUtf8 = CurrentEditorDirectoryUtf8();
+        }
+        if (rootUtf8.empty()) {
+            root = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+            if (root.isEmpty()) {
+                root = QDir::homePath();
+            }
+        } else {
+            root = ToQString(rootUtf8);
+        }
+    }
+    if (root.isEmpty()) {
+        root = QDir::homePath();
+    }
+    if (!QFileInfo::exists(root)) {
+        root = QDir::homePath();
+    }
+
+    const QModelIndex rootIndex = _fileBrowserModel->setRootPath(root);
+    _fileBrowserTree->setRootIndex(rootIndex);
 }
 
 void MainWindow::OnPreferences() {
@@ -2624,6 +3821,349 @@ void MainWindow::OnRunCommand() {
         this,
         tr("Run Command"),
         tr("Command finished with exit code %1.").arg(result.value->exitCode));
+}
+
+void MainWindow::OnGitStatus() {
+    std::string workingDirUtf8 = CurrentEditorDirectoryUtf8();
+    if (workingDirUtf8.empty()) {
+        workingDirUtf8 = DetermineProjectSessionRootFromOpenTabs();
+    }
+    if (workingDirUtf8.empty()) {
+        workingDirUtf8 = ToUtf8(QDir::homePath());
+    }
+    const std::string repoRootUtf8 = DetermineGitRepositoryRootUtf8(workingDirUtf8);
+    if (repoRootUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Current context is not in a Git repository."));
+        return;
+    }
+
+    QString stdOut;
+    QString stdErr;
+    if (!RunGitCommand(
+            repoRootUtf8,
+            QStringList{QStringLiteral("--no-pager"), QStringLiteral("status"), QStringLiteral("--short"), QStringLiteral("--branch")},
+            &stdOut,
+            &stdErr)) {
+        QMessageBox::warning(
+            this,
+            tr("Source Control"),
+            tr("Failed to read repository status.\n%1").arg(stdErr.isEmpty() ? tr("Unknown git error.") : stdErr));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.resize(900, 520);
+    dialog.setWindowTitle(tr("Repository Status"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *text = new QTextEdit(&dialog);
+    text->setReadOnly(true);
+    text->setPlainText(stdOut.trimmed().isEmpty() ? tr("Working tree clean.") : stdOut.trimmed());
+    layout->addWidget(text);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void MainWindow::OnGitDiffCurrentFile() {
+    const std::string filePathUtf8 = CurrentEditorFilePathUtf8();
+    if (filePathUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Save the current tab before viewing diff."));
+        return;
+    }
+
+    const std::string repoRootUtf8 = DetermineGitRepositoryRootUtf8(CurrentEditorDirectoryUtf8());
+    if (repoRootUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Current file is not in a Git repository."));
+        return;
+    }
+
+    const std::string relativePathUtf8 = RelativePathFromRepoRootUtf8(repoRootUtf8, filePathUtf8);
+    QString stdOut;
+    QString stdErr;
+    if (!RunGitCommand(
+            repoRootUtf8,
+            QStringList{
+                QStringLiteral("--no-pager"),
+                QStringLiteral("diff"),
+                QStringLiteral("--"),
+                ToQString(relativePathUtf8)},
+            &stdOut,
+            &stdErr)) {
+        QMessageBox::warning(
+            this,
+            tr("Source Control"),
+            tr("Failed to diff current file.\n%1").arg(stdErr.isEmpty() ? tr("Unknown git error.") : stdErr));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.resize(980, 620);
+    dialog.setWindowTitle(tr("Diff: %1").arg(FileNameFromPath(filePathUtf8)));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *text = new QTextEdit(&dialog);
+    text->setReadOnly(true);
+    text->setPlainText(stdOut.trimmed().isEmpty() ? tr("No differences from HEAD.") : stdOut.trimmed());
+    layout->addWidget(text);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.exec();
+}
+
+void MainWindow::OnGitStageCurrentFile() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+    const auto stateIt = _editorStates.find(editor);
+    if (stateIt == _editorStates.end() || stateIt->second.filePathUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Save the current tab before staging."));
+        return;
+    }
+    if (stateIt->second.dirty && !SaveCurrentFile()) {
+        return;
+    }
+
+    const std::string repoRootUtf8 = DetermineGitRepositoryRootUtf8(CurrentEditorDirectoryUtf8());
+    if (repoRootUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Current file is not in a Git repository."));
+        return;
+    }
+    const std::string relativePathUtf8 =
+        RelativePathFromRepoRootUtf8(repoRootUtf8, stateIt->second.filePathUtf8);
+
+    QString stdOut;
+    QString stdErr;
+    if (!RunGitCommand(
+            repoRootUtf8,
+            QStringList{QStringLiteral("add"), QStringLiteral("--"), ToQString(relativePathUtf8)},
+            &stdOut,
+            &stdErr)) {
+        QMessageBox::warning(
+            this,
+            tr("Source Control"),
+            tr("Failed to stage file.\n%1").arg(stdErr.isEmpty() ? tr("Unknown git error.") : stdErr));
+        return;
+    }
+    statusBar()->showMessage(tr("Staged %1").arg(FileNameFromPath(stateIt->second.filePathUtf8)), 2000);
+}
+
+void MainWindow::OnGitUnstageCurrentFile() {
+    const std::string filePathUtf8 = CurrentEditorFilePathUtf8();
+    if (filePathUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Current tab has no file path."));
+        return;
+    }
+
+    const std::string repoRootUtf8 = DetermineGitRepositoryRootUtf8(CurrentEditorDirectoryUtf8());
+    if (repoRootUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Current file is not in a Git repository."));
+        return;
+    }
+    const std::string relativePathUtf8 = RelativePathFromRepoRootUtf8(repoRootUtf8, filePathUtf8);
+
+    QString stdOut;
+    QString stdErr;
+    if (!RunGitCommand(
+            repoRootUtf8,
+            QStringList{
+                QStringLiteral("restore"),
+                QStringLiteral("--staged"),
+                QStringLiteral("--"),
+                ToQString(relativePathUtf8)},
+            &stdOut,
+            &stdErr)) {
+        if (!RunGitCommand(
+                repoRootUtf8,
+                QStringList{
+                    QStringLiteral("reset"),
+                    QStringLiteral("HEAD"),
+                    QStringLiteral("--"),
+                    ToQString(relativePathUtf8)},
+                &stdOut,
+                &stdErr)) {
+            QMessageBox::warning(
+                this,
+                tr("Source Control"),
+                tr("Failed to unstage file.\n%1").arg(stdErr.isEmpty() ? tr("Unknown git error.") : stdErr));
+            return;
+        }
+    }
+    statusBar()->showMessage(tr("Unstaged %1").arg(FileNameFromPath(filePathUtf8)), 2000);
+}
+
+void MainWindow::OnGitBlameCurrentLine() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+    const std::string filePathUtf8 = CurrentEditorFilePathUtf8();
+    if (filePathUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Save the current tab before blame."));
+        return;
+    }
+
+    const std::string repoRootUtf8 = DetermineGitRepositoryRootUtf8(CurrentEditorDirectoryUtf8());
+    if (repoRootUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Current file is not in a Git repository."));
+        return;
+    }
+    const std::string relativePathUtf8 = RelativePathFromRepoRootUtf8(repoRootUtf8, filePathUtf8);
+    const int position = static_cast<int>(editor->send(SCI_GETCURRENTPOS));
+    const int line = static_cast<int>(editor->send(SCI_LINEFROMPOSITION, position)) + 1;
+
+    QString stdOut;
+    QString stdErr;
+    if (!RunGitCommand(
+            repoRootUtf8,
+            QStringList{
+                QStringLiteral("--no-pager"),
+                QStringLiteral("blame"),
+                QStringLiteral("-L"),
+                QStringLiteral("%1,%1").arg(line),
+                QStringLiteral("--"),
+                ToQString(relativePathUtf8)},
+            &stdOut,
+            &stdErr)) {
+        QMessageBox::warning(
+            this,
+            tr("Source Control"),
+            tr("Failed to blame line %1.\n%2")
+                .arg(line)
+                .arg(stdErr.isEmpty() ? tr("Unknown git error.") : stdErr));
+        return;
+    }
+
+    QMessageBox::information(
+        this,
+        tr("Line Blame"),
+        tr("Line %1\n\n%2").arg(line).arg(stdOut.trimmed().isEmpty() ? tr("No blame data.") : stdOut.trimmed()));
+}
+
+void MainWindow::OnGitDiscardCurrentHunk() {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return;
+    }
+    auto stateIt = _editorStates.find(editor);
+    if (stateIt == _editorStates.end() || stateIt->second.filePathUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Save the current tab before discarding hunks."));
+        return;
+    }
+    if (stateIt->second.dirty && !SaveCurrentFile()) {
+        return;
+    }
+
+    const std::string repoRootUtf8 = DetermineGitRepositoryRootUtf8(CurrentEditorDirectoryUtf8());
+    if (repoRootUtf8.empty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("Current file is not in a Git repository."));
+        return;
+    }
+    const std::string relativePathUtf8 =
+        RelativePathFromRepoRootUtf8(repoRootUtf8, stateIt->second.filePathUtf8);
+
+    QString diffStdOut;
+    QString diffStdErr;
+    if (!RunGitCommand(
+            repoRootUtf8,
+            QStringList{
+                QStringLiteral("--no-pager"),
+                QStringLiteral("diff"),
+                QStringLiteral("--no-color"),
+                QStringLiteral("-U0"),
+                QStringLiteral("--"),
+                ToQString(relativePathUtf8)},
+            &diffStdOut,
+            &diffStdErr)) {
+        QMessageBox::warning(
+            this,
+            tr("Source Control"),
+            tr("Failed to inspect file diff.\n%1").arg(diffStdErr.isEmpty() ? tr("Unknown git error.") : diffStdErr));
+        return;
+    }
+    if (diffStdOut.trimmed().isEmpty()) {
+        QMessageBox::information(this, tr("Source Control"), tr("No local hunks to discard."));
+        return;
+    }
+
+    QString header;
+    std::vector<GitDiffHunk> hunks;
+    if (!ParseGitDiffHunks(diffStdOut, &header, &hunks)) {
+        QMessageBox::warning(this, tr("Source Control"), tr("Unable to parse git diff hunks for current file."));
+        return;
+    }
+
+    const int currentPos = static_cast<int>(editor->send(SCI_GETCURRENTPOS));
+    const int currentLine = static_cast<int>(editor->send(SCI_LINEFROMPOSITION, currentPos)) + 1;
+    auto selectedHunkIt = std::find_if(hunks.begin(), hunks.end(), [currentLine](const GitDiffHunk &hunk) {
+        return HunkTouchesLine(hunk, currentLine);
+    });
+    if (selectedHunkIt == hunks.end()) {
+        QMessageBox::information(
+            this,
+            tr("Source Control"),
+            tr("No modified hunk found at line %1. Move caret into a modified block.").arg(currentLine));
+        return;
+    }
+
+    const auto confirm = QMessageBox::question(
+        this,
+        tr("Discard Current Hunk"),
+        tr("Discard the modified hunk around line %1 in %2?")
+            .arg(currentLine)
+            .arg(FileNameFromPath(stateIt->second.filePathUtf8)),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+    if (confirm != QMessageBox::Yes) {
+        return;
+    }
+
+    QString patchText = header;
+    patchText += QLatin1Char('\n');
+    for (const std::string &line : selectedHunkIt->lines) {
+        patchText += ToQString(line);
+        patchText += QLatin1Char('\n');
+    }
+
+    QProcess applyProcess;
+    applyProcess.setProgram(QStringLiteral("git"));
+    applyProcess.setArguments(
+        QStringList{
+            QStringLiteral("apply"),
+            QStringLiteral("--reverse"),
+            QStringLiteral("--unidiff-zero"),
+            QStringLiteral("--whitespace=nowarn"),
+            QStringLiteral("-")});
+    applyProcess.setWorkingDirectory(ToQString(repoRootUtf8));
+    applyProcess.start();
+    if (!applyProcess.waitForStarted(3000)) {
+        QMessageBox::warning(this, tr("Source Control"), tr("Failed to start git apply for hunk discard."));
+        return;
+    }
+    applyProcess.write(patchText.toUtf8());
+    applyProcess.closeWriteChannel();
+    if (!applyProcess.waitForFinished(15000)) {
+        applyProcess.kill();
+        applyProcess.waitForFinished(1000);
+        QMessageBox::warning(this, tr("Source Control"), tr("Discard hunk timed out."));
+        return;
+    }
+    if (applyProcess.exitStatus() != QProcess::NormalExit || applyProcess.exitCode() != 0) {
+        const QString stdErr = QString::fromUtf8(applyProcess.readAllStandardError()).trimmed();
+        QMessageBox::warning(
+            this,
+            tr("Source Control"),
+            tr("Failed to discard hunk.\n%1").arg(stdErr.isEmpty() ? tr("Unknown git apply error.") : stdErr));
+        return;
+    }
+
+    if (!LoadFileIntoEditor(editor, stateIt->second.filePathUtf8)) {
+        return;
+    }
+    statusBar()->showMessage(tr("Discarded current hunk"), 2000);
 }
 
 void MainWindow::OnCommandPalette() {
@@ -5234,6 +6774,7 @@ void MainWindow::LoadEditorSettings() {
         kSplitModeDisabled,
         kSplitModeHorizontal);
     _editorSettings.minimapEnabled = obj.value(QStringLiteral("minimapEnabled")).toBool(false);
+    _editorSettings.fileBrowserVisible = obj.value(QStringLiteral("fileBrowserVisible")).toBool(false);
     _editorSettings.formatOnSaveLanguages.clear();
     const QJsonValue formatOnSaveLanguagesValue = obj.value(QStringLiteral("formatOnSaveLanguages"));
     if (formatOnSaveLanguagesValue.isArray()) {
@@ -5328,6 +6869,71 @@ void MainWindow::LoadEditorSettings() {
             _editorSettings.iconVariant = variant;
         }
     }
+
+    _editorSettings.savedSearchProfiles.clear();
+    const QJsonValue savedSearchProfilesValue = obj.value(QStringLiteral("savedSearchProfiles"));
+    if (savedSearchProfilesValue.isArray()) {
+        for (const QJsonValue &profileValue : savedSearchProfilesValue.toArray()) {
+            if (!profileValue.isObject()) {
+                continue;
+            }
+            const QJsonObject profileObject = profileValue.toObject();
+            SavedSearchProfile profile;
+            profile.name = TrimAsciiWhitespace(ToUtf8(profileObject.value(QStringLiteral("name")).toString()));
+            profile.needleUtf8 = ToUtf8(profileObject.value(QStringLiteral("needleUtf8")).toString());
+            profile.replacementUtf8 = ToUtf8(profileObject.value(QStringLiteral("replacementUtf8")).toString());
+            profile.scopePathUtf8 = ToUtf8(profileObject.value(QStringLiteral("scopePathUtf8")).toString());
+            profile.includeGlobsCsv = TrimAsciiWhitespace(
+                ToUtf8(profileObject.value(QStringLiteral("includeGlobsCsv")).toString(QStringLiteral("*"))));
+            if (profile.includeGlobsCsv.empty()) {
+                profile.includeGlobsCsv = "*";
+            }
+            profile.matchCase = profileObject.value(QStringLiteral("matchCase")).toBool(false);
+            profile.groupByFile = profileObject.value(QStringLiteral("groupByFile")).toBool(true);
+            if (profile.name.empty() || profile.needleUtf8.empty()) {
+                continue;
+            }
+            _editorSettings.savedSearchProfiles.push_back(std::move(profile));
+        }
+    }
+
+    _editorSettings.searchScopeHistory.clear();
+    const QJsonValue scopeHistoryValue = obj.value(QStringLiteral("searchScopeHistory"));
+    if (scopeHistoryValue.isArray()) {
+        std::set<std::string> seen;
+        for (const QJsonValue &entryValue : scopeHistoryValue.toArray()) {
+            if (!entryValue.isString()) {
+                continue;
+            }
+            const std::string value = TrimAsciiWhitespace(ToUtf8(entryValue.toString()));
+            if (value.empty() || !seen.insert(value).second) {
+                continue;
+            }
+            _editorSettings.searchScopeHistory.push_back(value);
+            if (_editorSettings.searchScopeHistory.size() >= 12) {
+                break;
+            }
+        }
+    }
+
+    _editorSettings.searchIncludePatternHistory.clear();
+    const QJsonValue includeHistoryValue = obj.value(QStringLiteral("searchIncludePatternHistory"));
+    if (includeHistoryValue.isArray()) {
+        std::set<std::string> seen;
+        for (const QJsonValue &entryValue : includeHistoryValue.toArray()) {
+            if (!entryValue.isString()) {
+                continue;
+            }
+            const std::string value = TrimAsciiWhitespace(ToUtf8(entryValue.toString()));
+            if (value.empty() || !seen.insert(value).second) {
+                continue;
+            }
+            _editorSettings.searchIncludePatternHistory.push_back(value);
+            if (_editorSettings.searchIncludePatternHistory.size() >= 12) {
+                break;
+            }
+        }
+    }
 }
 
 void MainWindow::SaveEditorSettings() const {
@@ -5350,6 +6956,7 @@ void MainWindow::SaveEditorSettings() const {
         ToQString(NormalizeFormatterProfile(_editorSettings.formatterDefaultProfile)));
     settingsObject.insert(QStringLiteral("splitViewMode"), _editorSettings.splitViewMode);
     settingsObject.insert(QStringLiteral("minimapEnabled"), _editorSettings.minimapEnabled);
+    settingsObject.insert(QStringLiteral("fileBrowserVisible"), _editorSettings.fileBrowserVisible);
     QJsonArray formatOnSaveLanguagesArray;
     for (const std::string &language : _editorSettings.formatOnSaveLanguages) {
         formatOnSaveLanguagesArray.append(ToQString(language));
@@ -5388,6 +6995,32 @@ void MainWindow::SaveEditorSettings() const {
         ToQString(_editorSettings.lastSeenAppVersion));
     settingsObject.insert(QStringLiteral("skinId"), ToQString(_editorSettings.skinId));
     settingsObject.insert(QStringLiteral("iconVariant"), ToQString(_editorSettings.iconVariant));
+    QJsonArray savedSearchProfilesArray;
+    for (const SavedSearchProfile &profile : _editorSettings.savedSearchProfiles) {
+        if (profile.name.empty() || profile.needleUtf8.empty()) {
+            continue;
+        }
+        QJsonObject profileObject;
+        profileObject.insert(QStringLiteral("name"), ToQString(profile.name));
+        profileObject.insert(QStringLiteral("needleUtf8"), ToQString(profile.needleUtf8));
+        profileObject.insert(QStringLiteral("replacementUtf8"), ToQString(profile.replacementUtf8));
+        profileObject.insert(QStringLiteral("scopePathUtf8"), ToQString(profile.scopePathUtf8));
+        profileObject.insert(QStringLiteral("includeGlobsCsv"), ToQString(profile.includeGlobsCsv));
+        profileObject.insert(QStringLiteral("matchCase"), profile.matchCase);
+        profileObject.insert(QStringLiteral("groupByFile"), profile.groupByFile);
+        savedSearchProfilesArray.append(profileObject);
+    }
+    settingsObject.insert(QStringLiteral("savedSearchProfiles"), savedSearchProfilesArray);
+    QJsonArray searchScopeHistoryArray;
+    for (const std::string &scopePathUtf8 : _editorSettings.searchScopeHistory) {
+        searchScopeHistoryArray.append(ToQString(scopePathUtf8));
+    }
+    settingsObject.insert(QStringLiteral("searchScopeHistory"), searchScopeHistoryArray);
+    QJsonArray searchIncludePatternHistoryArray;
+    for (const std::string &includeGlobsCsv : _editorSettings.searchIncludePatternHistory) {
+        searchIncludePatternHistoryArray.append(ToQString(includeGlobsCsv));
+    }
+    settingsObject.insert(QStringLiteral("searchIncludePatternHistory"), searchIncludePatternHistoryArray);
 
     const QJsonDocument doc(settingsObject);
     const auto json = doc.toJson(QJsonDocument::Indented);
@@ -6585,6 +8218,120 @@ int MainWindow::AutoSaveDirtyEditors(std::vector<std::string> *savedPathsUtf8) {
     }
 
     return savedCount;
+}
+
+std::string MainWindow::CurrentEditorFilePathUtf8() const {
+    ScintillaEditBase *editor = CurrentEditor();
+    if (!editor) {
+        return {};
+    }
+    const auto stateIt = _editorStates.find(editor);
+    if (stateIt == _editorStates.end()) {
+        return {};
+    }
+    return stateIt->second.filePathUtf8;
+}
+
+std::string MainWindow::CurrentEditorDirectoryUtf8() const {
+    const std::string filePathUtf8 = CurrentEditorFilePathUtf8();
+    if (filePathUtf8.empty()) {
+        return {};
+    }
+    return std::filesystem::path(filePathUtf8).parent_path().string();
+}
+
+std::string MainWindow::DetermineGitRepositoryRootUtf8(const std::string &startDirectoryUtf8) const {
+    if (startDirectoryUtf8.empty()) {
+        return {};
+    }
+
+    QProcess process;
+    process.setProgram(QStringLiteral("git"));
+    process.setArguments(
+        QStringList{
+            QStringLiteral("-C"),
+            ToQString(startDirectoryUtf8),
+            QStringLiteral("rev-parse"),
+            QStringLiteral("--show-toplevel")});
+    process.start();
+    if (!process.waitForStarted(3000)) {
+        return {};
+    }
+    if (!process.waitForFinished(5000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        return {};
+    }
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        return {};
+    }
+    return TrimAsciiWhitespace(ToUtf8(QString::fromUtf8(process.readAllStandardOutput())));
+}
+
+std::string MainWindow::RelativePathFromRepoRootUtf8(
+    const std::string &repoRootUtf8,
+    const std::string &absolutePathUtf8) const {
+    if (repoRootUtf8.empty() || absolutePathUtf8.empty()) {
+        return absolutePathUtf8;
+    }
+    std::error_code ec;
+    const std::filesystem::path relative = std::filesystem::relative(
+        std::filesystem::path(absolutePathUtf8),
+        std::filesystem::path(repoRootUtf8),
+        ec);
+    if (!ec && !relative.empty()) {
+        return relative.string();
+    }
+    return absolutePathUtf8;
+}
+
+bool MainWindow::RunGitCommand(
+    const std::string &repoRootUtf8,
+    const QStringList &arguments,
+    QString *stdOut,
+    QString *stdErr,
+    int timeoutMs) const {
+    if (stdOut) {
+        stdOut->clear();
+    }
+    if (stdErr) {
+        stdErr->clear();
+    }
+    if (repoRootUtf8.empty()) {
+        if (stdErr) {
+            *stdErr = tr("Repository root is empty.");
+        }
+        return false;
+    }
+
+    QProcess process;
+    process.setProgram(QStringLiteral("git"));
+    process.setArguments(arguments);
+    process.setWorkingDirectory(ToQString(repoRootUtf8));
+    process.start();
+    if (!process.waitForStarted(3000)) {
+        if (stdErr) {
+            *stdErr = tr("Failed to start git.");
+        }
+        return false;
+    }
+
+    if (!process.waitForFinished(std::max(timeoutMs, 1000))) {
+        process.kill();
+        process.waitForFinished(1000);
+        if (stdErr) {
+            *stdErr = tr("Git command timed out.");
+        }
+        return false;
+    }
+
+    if (stdOut) {
+        *stdOut = QString::fromUtf8(process.readAllStandardOutput());
+    }
+    if (stdErr) {
+        *stdErr = QString::fromUtf8(process.readAllStandardError());
+    }
+    return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 
 std::string MainWindow::ConfigRootPath() const {

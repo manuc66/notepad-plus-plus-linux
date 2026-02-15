@@ -31,9 +31,12 @@ Previous plan snapshots:
 
 - [x] Add dockable panels layout presets (coding, writing, debugging).
 - [x] Add keyboard shortcut profile presets (Notepad++, VS Code-like, custom export/import).
-- [ ] Add advanced search/replace workflows (saved searches, result groups, scope history).
-- [ ] Add session templates for common project shapes.
+- [x] Add advanced search/replace workflows (saved searches, result groups, scope history).
+- [x] Add session templates for common project shapes.
 - [x] Add configurable status bar widgets (encoding, EOL, language, diagnostics count).
+- [x] Add project/file browser sidebar (open/rename/create/move/delete, drag-drop, filter).
+- [x] Add Git integration baseline (status, diff, stage/unstage, blame, discard hunk).
+- [x] Prepare `v1.1.0` release notes/checklist draft (`docs/releases/v1.1.0.md`, `docs/releases/v1.1.0-checklist.md`).
 
 ### Stream B - Language intelligence and formatting (`v1.2.x` target)
 
@@ -42,6 +45,10 @@ Previous plan snapshots:
 - [ ] Add richer code actions UI with preview before apply.
 - [ ] Add inline diagnostics quick-fix affordances.
 - [ ] Expand built-in language defaults for Python, C/C++, JavaScript/TypeScript, JSON, YAML, and Markdown.
+- [ ] Add snippet engine baseline with tab stops and variable expansion.
+- [ ] Add LSP snippet completion insertion compatibility.
+- [ ] Add code folding baseline (manual fold, indent fold, syntax-region fold where available).
+- [ ] Add debugging baseline via DAP (breakpoints, run/stop, step, variable/watch panes).
 
 ### Stream C - Linux integration and distribution (`v1.3.x` target)
 
@@ -58,3 +65,4 @@ Previous plan snapshots:
 - [ ] Add long-run soak tests in CI for memory/leak/regression detection.
 - [ ] Add configuration schema versioning and forward/backward migration tests.
 - [ ] Add deterministic extension-host recovery tests (crash/restart/replay scenarios).
+- [ ] Add richer extension IPC/runtime model for long-running plugins and lower-latency commands.
