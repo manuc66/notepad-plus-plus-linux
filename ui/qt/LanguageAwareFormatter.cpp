@@ -47,6 +47,17 @@ bool IsPythonDedentKeyword(std::string_view trimmedLine) {
         || StartsWithKeywordToken(trimmedLine, "finally");
 }
 
+bool RemoveTrailingWhitespace(std::string* line) {
+    if (line == nullptr) {
+        return false;
+    }
+    const size_t originalSize = line->size();
+    while (!line->empty() && std::isspace(static_cast<unsigned char>(line->back())) != 0) {
+        line->pop_back();
+    }
+    return line->size() != originalSize;
+}
+
 int LeadingIndentColumns(std::string_view line, int tabWidth) {
     int columns = 0;
     for (char ch : line) {
@@ -235,6 +246,30 @@ std::string NormalizeLeadingTabs(std::string_view inputUtf8, int tabWidth) {
     return JoinLines(output, split.hasTrailingNewline);
 }
 
+std::string NormalizeWhitespaceAndIndent(
+    std::string_view inputUtf8,
+    int tabWidth,
+    bool trimTrailingWhitespace,
+    bool ensureTrailingNewline) {
+    SplitLinesResult split = SplitLines(inputUtf8);
+    std::vector<std::string> output;
+    output.reserve(split.lines.size());
+
+    for (const std::string& rawLine : split.lines) {
+        const std::string_view line = rawLine;
+        const std::string_view trimmedLeft = TrimLeftAsciiWhitespace(line);
+        const int leadingColumns = LeadingIndentColumns(line, tabWidth);
+        std::string normalizedLine(static_cast<size_t>(std::max(0, leadingColumns)), ' ');
+        normalizedLine += std::string(trimmedLeft);
+        if (trimTrailingWhitespace) {
+            RemoveTrailingWhitespace(&normalizedLine);
+        }
+        output.push_back(std::move(normalizedLine));
+    }
+
+    return JoinLines(output, split.hasTrailingNewline || ensureTrailingNewline);
+}
+
 }  // namespace
 
 LanguageAwareFormatResult FormatDocumentLanguageAware(
@@ -253,6 +288,18 @@ LanguageAwareFormatResult FormatDocumentLanguageAware(
         result.supported = true;
         result.formatterName = "Built-in indentation normalizer";
         result.formattedTextUtf8 = NormalizeLeadingTabs(inputUtf8, normalizedTabWidth);
+    } else if (lexerName == "cpp") {
+        result.supported = true;
+        result.formatterName = "Built-in C/C++/JS/TS whitespace normalizer";
+        result.formattedTextUtf8 = NormalizeWhitespaceAndIndent(inputUtf8, normalizedTabWidth, true, true);
+    } else if (lexerName == "json") {
+        result.supported = true;
+        result.formatterName = "Built-in JSON whitespace normalizer";
+        result.formattedTextUtf8 = NormalizeWhitespaceAndIndent(inputUtf8, normalizedTabWidth, true, true);
+    } else if (lexerName == "markdown") {
+        result.supported = true;
+        result.formatterName = "Built-in Markdown whitespace normalizer";
+        result.formattedTextUtf8 = NormalizeWhitespaceAndIndent(inputUtf8, normalizedTabWidth, true, true);
     } else {
         result.supported = false;
         result.formatterName = "No built-in formatter";
@@ -264,4 +311,3 @@ LanguageAwareFormatResult FormatDocumentLanguageAware(
 }
 
 }  // namespace npp::ui
-

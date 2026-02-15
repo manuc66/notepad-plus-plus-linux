@@ -57,19 +57,70 @@ int main() {
     }
 
     {
+        const std::string input =
+            "\tint main() {   \n"
+            "\t\treturn 0;\t\n"
+            "\t}\n";
+        const std::string expected =
+            "    int main() {\n"
+            "        return 0;\n"
+            "    }\n";
+
+        const auto result = FormatDocumentLanguageAware(input, "cpp", 4);
+        if (!result.supported || !result.changed) {
+            std::cerr << "cpp formatter should be supported and normalize whitespace\n";
+            return 6;
+        }
+        if (result.formattedTextUtf8 != expected) {
+            std::cerr << "cpp formatter output mismatch\n";
+            return 7;
+        }
+    }
+
+    {
+        const std::string input = "{\n\t\"name\": \"demo\"   \n}\n";
+        const std::string expected = "{\n    \"name\": \"demo\"\n}\n";
+
+        const auto result = FormatDocumentLanguageAware(input, "json", 4);
+        if (!result.supported || !result.changed) {
+            std::cerr << "json formatter should be supported and normalize whitespace\n";
+            return 8;
+        }
+        if (result.formattedTextUtf8 != expected) {
+            std::cerr << "json formatter output mismatch\n";
+            return 9;
+        }
+    }
+
+    {
+        const std::string input = "# Title   \n\n- item\t\n";
+        const std::string expected = "# Title\n\n- item\n";
+
+        const auto result = FormatDocumentLanguageAware(input, "markdown", 4);
+        if (!result.supported || !result.changed) {
+            std::cerr << "markdown formatter should be supported and normalize whitespace\n";
+            return 10;
+        }
+        if (result.formattedTextUtf8 != expected) {
+            std::cerr << "markdown formatter output mismatch\n";
+            return 11;
+        }
+    }
+
+    {
         const std::string input = "no-op text\n";
         const auto result = FormatDocumentLanguageAware(input, "sql", 4);
         if (result.supported) {
             std::cerr << "sql should not be supported by built-in formatter\n";
-            return 6;
+            return 12;
         }
         if (result.changed) {
             std::cerr << "unsupported formatter should not report changes\n";
-            return 7;
+            return 13;
         }
         if (result.formattedTextUtf8 != input) {
             std::cerr << "unsupported formatter must preserve text\n";
-            return 8;
+            return 14;
         }
     }
 

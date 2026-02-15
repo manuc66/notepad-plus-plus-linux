@@ -196,8 +196,12 @@ private:
 		bool *formattedApplied = nullptr);
 	bool ShouldFormatOnSaveForLexer(const std::string &lexerName) const;
 	std::string ResolveFormatterProfileForLanguage(
+		const std::string &pathUtf8,
 		const std::string &lexerName,
 		const std::string &languageId) const;
+	std::string ResolveProjectRootForPath(const std::string &pathUtf8) const;
+	std::string ResolveProjectLanguageOverrideForPath(const std::string &pathUtf8) const;
+	std::string ResolveProjectFormatterSettingsFilePath(const std::string &pathUtf8) const;
 	void OnDisableSplitView();
 	void OnEnableSplitVertical();
 	void OnEnableSplitHorizontal();

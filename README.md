@@ -76,6 +76,7 @@ Full build matrix and presets:
 
 - Architecture overview: [`docs/architecture.md`](docs/architecture.md)
 - Compatibility targets: [`docs/compatibility-target.md`](docs/compatibility-target.md)
+- Project-local settings: [`docs/project-settings.md`](docs/project-settings.md)
 - Extension API: [`docs/extension-api-v1.md`](docs/extension-api-v1.md)
 - Extension authoring guide: [`docs/extension-authoring-guide.md`](docs/extension-authoring-guide.md)
 

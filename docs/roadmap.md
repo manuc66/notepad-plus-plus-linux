@@ -2,7 +2,7 @@
 
 > **Linux-only fork notice:** This repository and its releases target Linux only. For the original Windows Notepad++ application, visit [notepad-plus-plus.org](https://notepad-plus-plus.org/).
 
-This timeline reflects project direction as of February 14, 2026.
+This timeline reflects project direction as of February 15, 2026.
 `v1.0.0` is published and marked latest.
 Current focus is post-GA feature delivery.
 
@@ -42,8 +42,11 @@ GA status: complete (`https://github.com/RossEngineering/notepad-plus-plus-linux
 1. Add robust formatter orchestration (timeouts, retries, deterministic fallbacks).
    - Baseline delivered: configurable timeout/retry policy + per-language formatter status visibility.
 2. Add project-local language/formatter overrides.
+   - Baseline delivered: `.npp-project.json` support for `languageOverrides`, `formatterDefaultProfile`, `formatterProfileOverrides`, and `formatterSettingsFile`.
 3. Expand code-action UX with preview + selective apply support.
+   - Baseline delivered: preview pane before apply + diagnostics-panel quick-fix actions.
 4. Increase built-in language defaults and smarter auto-detect confidence handling.
+   - Baseline delivered: built-in whitespace normalization baseline for Python, C/C++/JS/TS, JSON, YAML, Bash, and Markdown.
 5. Improve diagnostics navigation and inline quick-fix flow.
 
 ### M10 - Linux integration and distribution (`v1.3.x`)

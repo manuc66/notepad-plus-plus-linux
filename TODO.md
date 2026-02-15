@@ -42,10 +42,10 @@ Previous plan snapshots:
 ### Stream B - Language intelligence and formatting (`v1.2.x` target)
 
 - [x] Add formatter timeout/retry policy with visible per-language status.
-- [ ] Add per-project language overrides and formatter settings file support.
-- [ ] Add richer code actions UI with preview before apply.
-- [ ] Add inline diagnostics quick-fix affordances.
-- [ ] Expand built-in language defaults for Python, C/C++, JavaScript/TypeScript, JSON, YAML, and Markdown.
+- [x] Add per-project language overrides and formatter settings file support.
+- [x] Add richer code actions UI with preview before apply.
+- [x] Add inline diagnostics quick-fix affordances.
+- [x] Expand built-in language defaults for Python, C/C++, JavaScript/TypeScript, JSON, YAML, and Markdown.
 - [ ] Add snippet engine baseline with tab stops and variable expansion.
 - [ ] Add LSP snippet completion insertion compatibility.
 - [ ] Add code folding baseline (manual fold, indent fold, syntax-region fold where available).

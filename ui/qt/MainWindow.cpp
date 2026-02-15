@@ -714,6 +714,151 @@ QString FormatterOverrideCsvString(const std::map<std::string, std::string> &ove
     return entries.join(QStringLiteral(", "));
 }
 
+constexpr const char *kProjectSettingsFileName = ".npp-project.json";
+
+struct ProjectScopedFormatterSettings {
+    std::string formatterDefaultProfile;
+    std::map<std::string, std::string> formatterProfilesByLanguage;
+    std::map<std::string, std::string> languageOverrides;
+    std::string formatterSettingsFilePathUtf8;
+};
+
+ProjectScopedFormatterSettings ParseProjectScopedFormatterSettings(
+    const QJsonObject &root,
+    const std::string &projectRootUtf8) {
+    ProjectScopedFormatterSettings parsed;
+
+    const QJsonValue defaultFormatterValue = root.value(QStringLiteral("formatterDefaultProfile"));
+    if (defaultFormatterValue.isString()) {
+        const std::string profile = NormalizeFormatterProfile(
+            defaultFormatterValue.toString().toUtf8().toStdString());
+        if (IsValidFormatterProfile(profile)) {
+            parsed.formatterDefaultProfile = profile;
+        }
+    }
+
+    const QJsonValue formatterOverridesValue = root.value(QStringLiteral("formatterProfileOverrides"));
+    if (formatterOverridesValue.isObject()) {
+        const QJsonObject overrides = formatterOverridesValue.toObject();
+        for (auto it = overrides.begin(); it != overrides.end(); ++it) {
+            if (!it.value().isString()) {
+                continue;
+            }
+            const std::string language = AsciiLower(TrimAsciiWhitespace(it.key().toUtf8().toStdString()));
+            const std::string profile = NormalizeFormatterProfile(it.value().toString().toUtf8().toStdString());
+            if (language.empty() || !IsValidFormatterProfile(profile)) {
+                continue;
+            }
+            parsed.formatterProfilesByLanguage.insert_or_assign(language, profile);
+        }
+    }
+
+    const QJsonValue languageOverridesValue = root.value(QStringLiteral("languageOverrides"));
+    if (languageOverridesValue.isObject()) {
+        const QJsonObject languageOverrides = languageOverridesValue.toObject();
+        for (auto it = languageOverrides.begin(); it != languageOverrides.end(); ++it) {
+            if (!it.value().isString()) {
+                continue;
+            }
+
+            std::string key = AsciiLower(TrimAsciiWhitespace(it.key().toUtf8().toStdString()));
+            if (key.rfind("*.", 0) == 0) {
+                key.erase(0, 1);  // "*.ext" -> ".ext"
+            }
+            if (key.empty()) {
+                continue;
+            }
+
+            const std::string lexerName = AsciiLower(TrimAsciiWhitespace(it.value().toString().toUtf8().toStdString()));
+            if (lexerName.empty()) {
+                continue;
+            }
+            parsed.languageOverrides.insert_or_assign(key, lexerName);
+        }
+    }
+
+    const QJsonValue formatterSettingsFileValue = root.value(QStringLiteral("formatterSettingsFile"));
+    if (formatterSettingsFileValue.isString()) {
+        std::filesystem::path settingsPath =
+            std::filesystem::path(formatterSettingsFileValue.toString().toUtf8().toStdString());
+        if (!settingsPath.empty()) {
+            if (settingsPath.is_relative() && !projectRootUtf8.empty()) {
+                settingsPath = std::filesystem::path(projectRootUtf8) / settingsPath;
+            }
+            parsed.formatterSettingsFilePathUtf8 = settingsPath.lexically_normal().string();
+        }
+    }
+
+    return parsed;
+}
+
+ProjectScopedFormatterSettings LoadProjectScopedFormatterSettings(
+    const npp::platform::LinuxFileSystemService &fileSystemService,
+    const std::string &projectRootUtf8) {
+    if (projectRootUtf8.empty()) {
+        return {};
+    }
+
+    const std::string settingsPath =
+        (std::filesystem::path(projectRootUtf8) / kProjectSettingsFileName).lexically_normal().string();
+    const auto exists = fileSystemService.Exists(settingsPath);
+    if (!exists.ok() || !(*exists.value)) {
+        return {};
+    }
+
+    const auto settingsContent = fileSystemService.ReadTextFile(settingsPath);
+    if (!settingsContent.ok()) {
+        return {};
+    }
+
+    const QByteArray jsonBytes(
+        settingsContent.value->c_str(),
+        static_cast<int>(settingsContent.value->size()));
+    QJsonParseError parseError{};
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        return {};
+    }
+
+    return ParseProjectScopedFormatterSettings(doc.object(), projectRootUtf8);
+}
+
+std::string ResolveProjectLanguageOverride(
+    const std::map<std::string, std::string> &overrides,
+    const std::string &pathUtf8) {
+    if (overrides.empty() || pathUtf8.empty()) {
+        return {};
+    }
+
+    const std::filesystem::path path(pathUtf8);
+    const std::string fileName = AsciiLower(path.filename().string());
+    const std::string extension = AsciiLower(path.extension().string());
+    const std::string extensionWithoutDot = extension.empty() || extension[0] != '.'
+        ? extension
+        : extension.substr(1);
+
+    const auto exactNameIt = overrides.find(fileName);
+    if (exactNameIt != overrides.end()) {
+        return exactNameIt->second;
+    }
+
+    if (!extension.empty()) {
+        const auto extensionIt = overrides.find(extension);
+        if (extensionIt != overrides.end()) {
+            return extensionIt->second;
+        }
+    }
+
+    if (!extensionWithoutDot.empty()) {
+        const auto extensionNoDotIt = overrides.find(extensionWithoutDot);
+        if (extensionNoDotIt != overrides.end()) {
+            return extensionNoDotIt->second;
+        }
+    }
+
+    return {};
+}
+
 bool IsAsciiIdentifierToken(const std::string &token) {
     if (token.empty()) {
         return false;
@@ -819,13 +964,17 @@ QStringList BuildFormatterArguments(
     const std::vector<std::string>& argTemplates,
     const std::string& filePathUtf8,
     const std::string& languageId,
-    int tabWidth) {
+    int tabWidth,
+    const std::string &projectRootUtf8,
+    const std::string &formatterSettingsFilePathUtf8) {
     QStringList args;
     for (const std::string& argTemplate : argTemplates) {
         std::string expanded = argTemplate;
         expanded = ReplaceAll(expanded, "${filePath}", filePathUtf8);
         expanded = ReplaceAll(expanded, "${languageId}", languageId);
         expanded = ReplaceAll(expanded, "${tabWidth}", std::to_string(tabWidth));
+        expanded = ReplaceAll(expanded, "${projectRoot}", projectRootUtf8);
+        expanded = ReplaceAll(expanded, "${formatterSettingsFile}", formatterSettingsFilePathUtf8);
         args.append(QString::fromStdString(expanded));
     }
     return args;
@@ -3114,7 +3263,10 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
     const std::string languageId = npp::ui::MapLexerToLspLanguageId(lexerName).empty()
         ? lexerName
         : npp::ui::MapLexerToLspLanguageId(lexerName);
-    const std::string formatterProfile = ResolveFormatterProfileForLanguage(lexerName, languageId);
+    const std::string filePathUtf8 = stateIt->second.filePathUtf8;
+    const std::string projectRootUtf8 = ResolveProjectRootForPath(filePathUtf8);
+    const std::string projectFormatterSettingsFileUtf8 = ResolveProjectFormatterSettingsFilePath(filePathUtf8);
+    const std::string formatterProfile = ResolveFormatterProfileForLanguage(filePathUtf8, lexerName, languageId);
     const int formatterTimeoutMs = std::clamp(_editorSettings.formatterTimeoutMs, 1000, 120000);
     const int formatterRetryCount = std::clamp(_editorSettings.formatterRetryCount, 0, 3);
     const int formatterAttemptLimit = formatterRetryCount + 1;
@@ -3190,7 +3342,9 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
                             contribution.args,
                             stateIt->second.filePathUtf8,
                             languageId,
-                            _editorSettings.tabWidth));
+                            _editorSettings.tabWidth,
+                            projectRootUtf8,
+                            projectFormatterSettingsFileUtf8));
                         process.setWorkingDirectory(ToQString(extension.installPath));
                         process.start();
                         if (!process.waitForStarted(5000)) {
@@ -3320,9 +3474,21 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
 }
 
 std::string MainWindow::ResolveFormatterProfileForLanguage(
+    const std::string &pathUtf8,
     const std::string &lexerName,
     const std::string &languageId) const {
+    const ProjectScopedFormatterSettings projectSettings =
+        LoadProjectScopedFormatterSettings(_fileSystemService, ResolveProjectRootForPath(pathUtf8));
     const std::vector<std::string> candidates = FormatterLanguageCandidates(lexerName, languageId);
+    for (const std::string &candidate : candidates) {
+        const auto overrideIt = projectSettings.formatterProfilesByLanguage.find(candidate);
+        if (overrideIt != projectSettings.formatterProfilesByLanguage.end()) {
+            return NormalizeFormatterProfile(overrideIt->second);
+        }
+    }
+    if (!projectSettings.formatterDefaultProfile.empty()) {
+        return NormalizeFormatterProfile(projectSettings.formatterDefaultProfile);
+    }
     for (const std::string &candidate : candidates) {
         const auto overrideIt = _editorSettings.formatterProfilesByLanguage.find(candidate);
         if (overrideIt != _editorSettings.formatterProfilesByLanguage.end()) {
@@ -3350,6 +3516,44 @@ bool MainWindow::ShouldFormatOnSaveForLexer(const std::string &lexerName) const 
         }
     }
     return false;
+}
+
+std::string MainWindow::ResolveProjectRootForPath(const std::string &pathUtf8) const {
+    std::string fallbackRoot;
+    if (!pathUtf8.empty()) {
+        const std::filesystem::path path(pathUtf8);
+        fallbackRoot = path.parent_path().string();
+        if (!fallbackRoot.empty()) {
+            const std::string gitRoot = DetermineGitRepositoryRootUtf8(fallbackRoot);
+            if (!gitRoot.empty()) {
+                return gitRoot;
+            }
+        }
+    }
+
+    const std::string tabCommonRoot = DetermineProjectSessionRootFromOpenTabs();
+    if (!tabCommonRoot.empty()) {
+        return tabCommonRoot;
+    }
+    if (!_editorSettings.lastProjectSessionRootUtf8.empty()) {
+        return _editorSettings.lastProjectSessionRootUtf8;
+    }
+    return fallbackRoot;
+}
+
+std::string MainWindow::ResolveProjectLanguageOverrideForPath(const std::string &pathUtf8) const {
+    if (pathUtf8.empty()) {
+        return {};
+    }
+    const ProjectScopedFormatterSettings projectSettings =
+        LoadProjectScopedFormatterSettings(_fileSystemService, ResolveProjectRootForPath(pathUtf8));
+    return ResolveProjectLanguageOverride(projectSettings.languageOverrides, pathUtf8);
+}
+
+std::string MainWindow::ResolveProjectFormatterSettingsFilePath(const std::string &pathUtf8) const {
+    const ProjectScopedFormatterSettings projectSettings =
+        LoadProjectScopedFormatterSettings(_fileSystemService, ResolveProjectRootForPath(pathUtf8));
+    return projectSettings.formatterSettingsFilePathUtf8;
 }
 
 void MainWindow::OnFormatDocument() {
@@ -5557,6 +5761,16 @@ void MainWindow::OnLspShowDiagnostics() {
         QMessageBox::information(this, tr("Diagnostics"), tr("No baseline diagnostics."));
         return;
     }
+    const auto quickFixActions = npp::ui::CollectBaselineCodeActions(diagnostics);
+    std::map<int, std::vector<npp::ui::BaselineCodeAction>> quickFixesByLine;
+    std::vector<npp::ui::BaselineCodeAction> documentQuickFixes;
+    for (const auto &action : quickFixActions) {
+        if (action.line > 0) {
+            quickFixesByLine[action.line].push_back(action);
+        } else {
+            documentQuickFixes.push_back(action);
+        }
+    }
 
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Diagnostics Panel (Baseline)"));
@@ -5584,6 +5798,7 @@ void MainWindow::OnLspShowDiagnostics() {
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
     QPushButton *goToButton = buttons->addButton(tr("Go To"), QDialogButtonBox::ActionRole);
+    QPushButton *quickFixButton = buttons->addButton(tr("Quick Fix..."), QDialogButtonBox::ActionRole);
     layout->addWidget(buttons);
 
     const auto goToDiagnosticLine = [this, editor](int line) {
@@ -5594,6 +5809,49 @@ void MainWindow::OnLspShowDiagnostics() {
         editor->send(SCI_SCROLLCARET);
         UpdateCursorStatus();
     };
+    const auto applyCodeAction = [this, editor](const npp::ui::BaselineCodeAction &action) {
+        std::string updatedText = GetEditorText(editor);
+        if (!npp::ui::ApplyBaselineCodeAction(
+                &updatedText,
+                action.id,
+                action.line,
+                _editorSettings.tabWidth)) {
+            return false;
+        }
+        SetEditorText(editor, updatedText);
+        editor->send(SCI_COLOURISE, 0, -1);
+        auto stateIt = _editorStates.find(editor);
+        if (stateIt != _editorStates.end()) {
+            stateIt->second.dirty = true;
+        }
+        UpdateTabTitle(editor);
+        _baselineDiagnosticCountByEditor.insert_or_assign(
+            editor,
+            static_cast<int>(npp::ui::CollectBaselineDiagnostics(updatedText).size()));
+        UpdateCursorStatus();
+        return true;
+    };
+    const auto candidateQuickFixesForLine =
+        [&documentQuickFixes, &quickFixesByLine](int line) {
+            std::vector<npp::ui::BaselineCodeAction> candidates = documentQuickFixes;
+            if (line > 0) {
+                const auto lineIt = quickFixesByLine.find(line);
+                if (lineIt != quickFixesByLine.end()) {
+                    candidates.insert(candidates.end(), lineIt->second.begin(), lineIt->second.end());
+                }
+            }
+            return candidates;
+        };
+    const auto updateQuickFixButtonState =
+        [quickFixButton, diagnosticList, &candidateQuickFixesForLine]() {
+            QListWidgetItem *selected = diagnosticList->currentItem();
+            if (!selected) {
+                quickFixButton->setEnabled(false);
+                return;
+            }
+            const int line = selected->data(Qt::UserRole).toInt();
+            quickFixButton->setEnabled(!candidateQuickFixesForLine(line).empty());
+        };
 
     const auto refillDiagnostics = [&]() {
         diagnosticList->clear();
@@ -5613,15 +5871,18 @@ void MainWindow::OnLspShowDiagnostics() {
                 continue;
             }
 
+            const bool hasQuickFix = !candidateQuickFixesForLine(diagnostic.line).empty();
             ++visibleCount;
             auto *item = new QListWidgetItem(
-                tr("[%1] line %2: %3")
+                tr("[%1] line %2: %3%4")
                     .arg(ToQString(diagnostic.severity))
                     .arg(diagnostic.line)
-                    .arg(ToQString(diagnostic.message)),
+                    .arg(ToQString(diagnostic.message))
+                    .arg(hasQuickFix ? tr("  [quick fix]") : QString()),
                 diagnosticList);
             item->setData(Qt::UserRole, diagnostic.line);
             item->setData(Qt::UserRole + 1, ToQString(diagnostic.code));
+            item->setData(Qt::UserRole + 2, hasQuickFix);
         }
 
         summaryLabel->setText(
@@ -5632,6 +5893,7 @@ void MainWindow::OnLspShowDiagnostics() {
         } else {
             goToButton->setEnabled(false);
         }
+        updateQuickFixButtonState();
     };
 
     connect(filterEdit, &QLineEdit::textChanged, &dialog, refillDiagnostics);
@@ -5641,9 +5903,56 @@ void MainWindow::OnLspShowDiagnostics() {
     connect(diagnosticList, &QListWidget::itemDoubleClicked, &dialog, [&](QListWidgetItem *item) {
         goToDiagnosticLine(item == nullptr ? 0 : item->data(Qt::UserRole).toInt());
     });
+    connect(diagnosticList, &QListWidget::currentItemChanged, &dialog, [&](QListWidgetItem *, QListWidgetItem *) {
+        updateQuickFixButtonState();
+    });
     connect(goToButton, &QPushButton::clicked, &dialog, [&]() {
         QListWidgetItem *selectedItem = diagnosticList->currentItem();
         goToDiagnosticLine(selectedItem == nullptr ? 0 : selectedItem->data(Qt::UserRole).toInt());
+    });
+    connect(quickFixButton, &QPushButton::clicked, &dialog, [&]() {
+        QListWidgetItem *selectedItem = diagnosticList->currentItem();
+        const int line = selectedItem == nullptr ? 0 : selectedItem->data(Qt::UserRole).toInt();
+        std::vector<npp::ui::BaselineCodeAction> candidates = candidateQuickFixesForLine(line);
+        if (candidates.empty()) {
+            QMessageBox::information(this, tr("Quick Fix"), tr("No baseline quick fix is available for this diagnostic."));
+            return;
+        }
+
+        QStringList actionTitles;
+        actionTitles.reserve(static_cast<int>(candidates.size()));
+        for (const auto &action : candidates) {
+            actionTitles.append(ToQString(action.title));
+        }
+
+        bool accepted = false;
+        const QString selectedTitle = QInputDialog::getItem(
+            this,
+            tr("Apply Quick Fix"),
+            tr("Choose a quick fix:"),
+            actionTitles,
+            0,
+            false,
+            &accepted);
+        if (!accepted) {
+            return;
+        }
+
+        auto selectedActionIt = std::find_if(
+            candidates.begin(),
+            candidates.end(),
+            [&](const npp::ui::BaselineCodeAction &candidate) {
+                return ToQString(candidate.title) == selectedTitle;
+            });
+        if (selectedActionIt == candidates.end()) {
+            return;
+        }
+        if (!applyCodeAction(*selectedActionIt)) {
+            QMessageBox::information(this, tr("Quick Fix"), tr("Selected quick fix produced no changes."));
+            return;
+        }
+        statusBar()->showMessage(tr("Applied quick fix from diagnostics"), 2000);
+        dialog.accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -5834,7 +6143,7 @@ void MainWindow::OnLspCodeActions() {
 
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Code Actions (Baseline)"));
-    dialog.resize(760, 460);
+    dialog.resize(840, 600);
 
     auto *layout = new QVBoxLayout(&dialog);
     auto *filterEdit = new QLineEdit(&dialog);
@@ -5846,12 +6155,119 @@ void MainWindow::OnLspCodeActions() {
     actionList->setSelectionMode(QAbstractItemView::SingleSelection);
     layout->addWidget(actionList, 1);
 
+    auto *previewLabel = new QLabel(tr("Preview"), &dialog);
+    layout->addWidget(previewLabel);
+    auto *previewText = new QTextEdit(&dialog);
+    previewText->setReadOnly(true);
+    previewText->setLineWrapMode(QTextEdit::NoWrap);
+    previewText->setMinimumHeight(220);
+    layout->addWidget(previewText, 1);
+
     auto *summaryLabel = new QLabel(&dialog);
     layout->addWidget(summaryLabel);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
     QPushButton *applyButton = buttons->addButton(tr("Apply"), QDialogButtonBox::AcceptRole);
     layout->addWidget(buttons);
+
+    const std::string originalText = GetEditorText(editor);
+    const auto splitLines = [](const std::string &text) {
+        std::vector<std::string> lines;
+        size_t start = 0;
+        while (start <= text.size()) {
+            const size_t end = text.find('\n', start);
+            if (end == std::string::npos) {
+                lines.push_back(text.substr(start));
+                break;
+            }
+            lines.push_back(text.substr(start, end - start));
+            start = end + 1;
+        }
+        return lines;
+    };
+    const auto lineAt = [&splitLines](const std::string &text, int line) -> std::string {
+        if (line <= 0) {
+            return {};
+        }
+        const std::vector<std::string> lines = splitLines(text);
+        const size_t index = static_cast<size_t>(line - 1);
+        if (index >= lines.size()) {
+            return {};
+        }
+        return lines[index];
+    };
+    const auto previewForAction =
+        [this, &originalText, &splitLines, &lineAt](
+            const npp::ui::BaselineCodeAction &action) {
+            std::string updatedText = originalText;
+            if (!npp::ui::ApplyBaselineCodeAction(
+                    &updatedText,
+                    action.id,
+                    action.line,
+                    _editorSettings.tabWidth)) {
+                return tr("Preview unavailable for this action.");
+            }
+            if (updatedText == originalText) {
+                return tr("Selected action would not change the current document.");
+            }
+
+            QString preview = tr("Action: %1\n").arg(ToQString(action.title));
+            if (action.line > 0) {
+                preview += tr("Target line: %1\n\n").arg(action.line);
+                preview += tr("Before:\n%1\n\nAfter:\n%2")
+                    .arg(ToQString(lineAt(originalText, action.line)))
+                    .arg(ToQString(lineAt(updatedText, action.line)));
+                return preview;
+            }
+
+            const std::vector<std::string> beforeLines = splitLines(originalText);
+            const std::vector<std::string> afterLines = splitLines(updatedText);
+            const size_t maxLines = std::max(beforeLines.size(), afterLines.size());
+            int shown = 0;
+            preview += tr("Document-wide preview (first changed lines):\n");
+            for (size_t i = 0; i < maxLines; ++i) {
+                const std::string before = i < beforeLines.size() ? beforeLines[i] : std::string{};
+                const std::string after = i < afterLines.size() ? afterLines[i] : std::string{};
+                if (before == after) {
+                    continue;
+                }
+                preview += tr("- line %1: %2\n+ line %1: %3\n")
+                    .arg(static_cast<int>(i + 1))
+                    .arg(ToQString(before))
+                    .arg(ToQString(after));
+                ++shown;
+                if (shown >= 12) {
+                    preview += tr("... preview truncated ...");
+                    break;
+                }
+            }
+            return preview;
+        };
+    const auto findAction =
+        [&actions](const std::string &id, int line) -> const npp::ui::BaselineCodeAction * {
+            const auto it = std::find_if(
+                actions.begin(),
+                actions.end(),
+                [&](const npp::ui::BaselineCodeAction &action) {
+                    return action.id == id && action.line == line;
+                });
+            return it == actions.end() ? nullptr : &(*it);
+        };
+    const auto updatePreview = [&]() {
+        QListWidgetItem *selected = actionList->currentItem();
+        if (!selected) {
+            previewText->setPlainText(tr("Select an action to preview changes before applying."));
+            return;
+        }
+        const std::string id = ToUtf8(selected->data(Qt::UserRole).toString());
+        const int line = selected->data(Qt::UserRole + 1).toInt();
+        const npp::ui::BaselineCodeAction *action = findAction(id, line);
+        if (!action) {
+            previewText->setPlainText(tr("Unable to resolve selected action."));
+            return;
+        }
+        previewText->setPlainText(previewForAction(*action));
+    };
 
     const auto refillActions = [&]() {
         actionList->clear();
@@ -5876,9 +6292,13 @@ void MainWindow::OnLspCodeActions() {
         } else {
             applyButton->setEnabled(false);
         }
+        updatePreview();
     };
 
     connect(filterEdit, &QLineEdit::textChanged, &dialog, refillActions);
+    connect(actionList, &QListWidget::currentItemChanged, &dialog, [&](QListWidgetItem *, QListWidgetItem *) {
+        updatePreview();
+    });
     connect(actionList, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -5894,7 +6314,7 @@ void MainWindow::OnLspCodeActions() {
         return;
     }
 
-    std::string updatedText = GetEditorText(editor);
+    std::string updatedText = originalText;
     const std::string actionId = ToUtf8(selectedAction->data(Qt::UserRole).toString());
     const int line = selectedAction->data(Qt::UserRole + 1).toInt();
     if (!npp::ui::ApplyBaselineCodeAction(&updatedText, actionId, line, _editorSettings.tabWidth)) {
@@ -5909,6 +6329,10 @@ void MainWindow::OnLspCodeActions() {
         stateIt->second.dirty = true;
     }
     UpdateTabTitle(editor);
+    _baselineDiagnosticCountByEditor.insert_or_assign(
+        editor,
+        static_cast<int>(npp::ui::CollectBaselineDiagnostics(updatedText).size()));
+    UpdateCursorStatus();
     statusBar()->showMessage(tr("Applied baseline code action"), 2000);
 }
 
@@ -7305,7 +7729,15 @@ void MainWindow::AutoDetectAndApplyLexer(
     const std::string previousLexer = stateIt->second.lexerName.empty() ? "null" : stateIt->second.lexerName;
     const std::string previousReason = stateIt->second.lexerReason;
     const double previousConfidence = stateIt->second.lexerConfidence;
-    const npp::ui::LanguageDetectionResult detection = npp::ui::DetectLanguage(pathUtf8, contentUtf8);
+    npp::ui::LanguageDetectionResult detection;
+    const std::string projectOverrideLexer = ResolveProjectLanguageOverrideForPath(pathUtf8);
+    if (!projectOverrideLexer.empty()) {
+        detection.lexerName = projectOverrideLexer;
+        detection.confidence = 1.0;
+        detection.reason = "project-override";
+    } else {
+        detection = npp::ui::DetectLanguage(pathUtf8, contentUtf8);
+    }
     const bool shouldAutoApply = detection.confidence >= kAutoApplyThreshold || detection.reason == "extension";
     const std::string chosenLexer = shouldAutoApply ? detection.lexerName : std::string("null");
     const bool unchanged = chosenLexer == previousLexer &&
