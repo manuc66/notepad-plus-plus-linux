@@ -25,6 +25,24 @@ struct BaselineCodeAction {
     std::string title;
 };
 
+struct BaselineSnippetTabStop {
+    int index = 0;
+    std::size_t start = 0;
+    std::size_t end = 0;
+};
+
+struct BaselineSnippetExpansion {
+    std::string expandedTextUtf8;
+    std::vector<BaselineSnippetTabStop> tabStops;
+    std::size_t finalCursor = std::string::npos;
+};
+
+struct BaselineCompletionItem {
+    std::string label;
+    std::string insertText;
+    bool isSnippet = false;
+};
+
 std::string MapLexerToLspLanguageId(const std::string& lexerName);
 
 std::string ExtractWordAt(const std::string& textUtf8, std::size_t caretByteOffset);
@@ -54,5 +72,13 @@ bool ApplyBaselineCodeAction(
     const std::string& actionId,
     int line,
     int tabWidth);
+
+BaselineSnippetExpansion ExpandBaselineSnippet(
+    const std::string& snippetTextUtf8,
+    const std::string& filePathUtf8);
+
+std::vector<BaselineCompletionItem> CollectBaselineCompletionItems(
+    const std::string& lexerName,
+    std::size_t maxItems = 32);
 
 }  // namespace npp::ui

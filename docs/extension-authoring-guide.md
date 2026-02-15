@@ -2,7 +2,7 @@
 
 > **Linux-only fork notice:** This repository and its releases target Linux only. For the original Windows Notepad++ application, visit [notepad-plus-plus.org](https://notepad-plus-plus.org/).
 
-Last updated: 2026-02-14
+Last updated: 2026-02-15
 
 This guide focuses on the practical author workflow for Extension API v1:
 
@@ -78,7 +78,11 @@ ross.sample.python-formatter/
   "formatters": [
     {
       "languages": ["python"],
-      "args": ["--stdin-filepath", "${filePath}", "--tab-width", "${tabWidth}"]
+      "args": [
+        "--stdin-filepath", "${filePath}",
+        "--tab-width", "${tabWidth}",
+        "--config", "${formatterSettingsFile}"
+      ]
     }
   ]
 }
@@ -93,6 +97,38 @@ When `Format Document` selects your formatter:
 3. Formatter must return full formatted document on `stdout`.
 4. Exit code must be `0` for success.
 5. Invalid UTF-8 or non-zero exit keeps the original document unchanged.
+6. Host execution timeout/retry policy is user-configurable in Preferences:
+   - `Formatter timeout`
+   - `Formatter retries`
+7. Formatter outcome is surfaced in the status bar (`Formatter: ...`) per language.
+
+Available `formatters[].args` placeholders:
+
+- `${filePath}`
+- `${languageId}`
+- `${tabWidth}`
+- `${projectRoot}`
+- `${formatterSettingsFile}` (from project settings file below)
+
+### 4.1 Project settings file (`.npp-project.json`)
+
+For project-local language and formatter routing, place `.npp-project.json` in
+your project root. Example:
+
+```json
+{
+  "languageOverrides": {
+    "*.tpl": "html",
+    "Jenkinsfile": "bash"
+  },
+  "formatterDefaultProfile": "auto",
+  "formatterProfileOverrides": {
+    "python": "extension:ross.sample.python-formatter",
+    "json": "builtin"
+  },
+  "formatterSettingsFile": ".formatter-config.json"
+}
+```
 
 Permissions:
 

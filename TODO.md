@@ -24,6 +24,7 @@ Previous plan snapshots:
 - [ ] Keep `master` as the stable release line after `v1.0.0`.
 - [ ] Continue feature delivery on `ga-dev-weekN` branches and merge in controlled batches.
 - [ ] At the end of each completed section below, cut a tagged prerelease and publish notes/checklist updates.
+- [ ] On every release, update release notes/checklist plus `README.md`, `TODO.md`, and `docs/roadmap.md` in the same release train.
 
 ## Post-GA roadmap streams
 
@@ -40,15 +41,15 @@ Previous plan snapshots:
 
 ### Stream B - Language intelligence and formatting (`v1.2.x` target)
 
-- [ ] Add formatter timeout/retry policy with visible per-language status.
-- [ ] Add per-project language overrides and formatter settings file support.
-- [ ] Add richer code actions UI with preview before apply.
-- [ ] Add inline diagnostics quick-fix affordances.
-- [ ] Expand built-in language defaults for Python, C/C++, JavaScript/TypeScript, JSON, YAML, and Markdown.
-- [ ] Add snippet engine baseline with tab stops and variable expansion.
-- [ ] Add LSP snippet completion insertion compatibility.
-- [ ] Add code folding baseline (manual fold, indent fold, syntax-region fold where available).
-- [ ] Add debugging baseline via DAP (breakpoints, run/stop, step, variable/watch panes).
+- [x] Add formatter timeout/retry policy with visible per-language status.
+- [x] Add per-project language overrides and formatter settings file support.
+- [x] Add richer code actions UI with preview before apply.
+- [x] Add inline diagnostics quick-fix affordances.
+- [x] Expand built-in language defaults for Python, C/C++, JavaScript/TypeScript, JSON, YAML, and Markdown.
+- [x] Add snippet engine baseline with tab stops and variable expansion.
+- [x] Add LSP snippet completion insertion compatibility.
+- [x] Add code folding baseline (manual fold, indent fold, syntax-region fold where available).
+- [x] Add debugging baseline (breakpoints, run/stop, step, variable/watch panes).
 
 ### Stream C - Linux integration and distribution (`v1.3.x` target)
 

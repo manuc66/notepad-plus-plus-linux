@@ -1,0 +1,127 @@
+name: Publish AUR Package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (example: v1.1.0)"
+        required: true
+        type: string
+
+jobs:
+  publish-aur:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'release' && github.event.release.prerelease == false)
+    env:
+      AUR_REPO: ssh://aur@aur.archlinux.org/notepad-plus-plus-linux-bin.git
+      AUR_BRANCH: master
+
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "release" ]]; then
+            TAG="${{ github.event.release.tag_name }}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          TAG="${TAG#refs/tags/}"
+          if [[ ! "${TAG}" =~ ^v[0-9] ]]; then
+            echo "::error::Invalid tag '${TAG}'. Expected form v<version>."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          TARBALL="notepad-plus-plus-linux-${TAG}-x86_64.tar.xz"
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${TARBALL}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+          echo "tarball_url=${URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository at release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Download release tarball and compute checksums
+        id: checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL "${{ steps.meta.outputs.tarball_url }}" -o "/tmp/${{ steps.meta.outputs.tarball }}"
+          TARBALL_SHA256="$(sha256sum "/tmp/${{ steps.meta.outputs.tarball }}" | awk '{print $1}')"
+          LICENSE_SHA256="$(sha256sum LICENSE | awk '{print $1}')"
+          echo "tarball_sha256=${TARBALL_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "license_sha256=${LICENSE_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Update AUR package metadata
+        shell: bash
+        run: |
+          ./scripts/release/update_aur_bin_package.sh \
+            "${{ steps.meta.outputs.tag }}" \
+            "${{ steps.checksums.outputs.tarball_sha256 }}" \
+            "${{ steps.checksums.outputs.license_sha256 }}"
+
+      - name: Prepare SSH agent
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_SSH_KEY_PASSPHRASE: ${{ secrets.AUR_SSH_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AUR_SSH_PRIVATE_KEY}" ]]; then
+            echo "::error::Missing required secret AUR_SSH_PRIVATE_KEY"
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${AUR_SSH_PRIVATE_KEY}" > ~/.ssh/aurkey
+          chmod 600 ~/.ssh/aurkey
+          ssh-keyscan aur.archlinux.org >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          eval "$(ssh-agent -s)"
+          if [[ -n "${AUR_SSH_KEY_PASSPHRASE}" ]]; then
+            cat > /tmp/aur-askpass.sh <<'EOF'
+#!/usr/bin/env bash
+echo "${AUR_SSH_KEY_PASSPHRASE}"
+EOF
+            chmod 700 /tmp/aur-askpass.sh
+            DISPLAY=:0 SSH_ASKPASS=/tmp/aur-askpass.sh SSH_ASKPASS_REQUIRE=force \
+              setsid ssh-add ~/.ssh/aurkey < /dev/null
+          else
+            ssh-add ~/.ssh/aurkey
+          fi
+
+      - name: Publish package files to AUR
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_REPO="$(mktemp -d)"
+          git clone "${AUR_REPO}" "${TMP_REPO}"
+
+          cp packaging/aur/notepad-plus-plus-linux-bin/PKGBUILD "${TMP_REPO}/"
+          cp packaging/aur/notepad-plus-plus-linux-bin/.SRCINFO "${TMP_REPO}/"
+          cp packaging/aur/notepad-plus-plus-linux-bin/notepad-plus-plus-linux-bin.install "${TMP_REPO}/"
+          cp packaging/aur/notepad-plus-plus-linux-bin/README.md "${TMP_REPO}/"
+
+          cd "${TMP_REPO}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO notepad-plus-plus-linux-bin.install README.md
+
+          if git diff --cached --quiet; then
+            echo "No AUR changes detected; publish skipped."
+            exit 0
+          fi
+
+          git commit -m "notepad-plus-plus-linux-bin: bump to ${{ steps.meta.outputs.version }}"
+          git push origin "${AUR_BRANCH}"

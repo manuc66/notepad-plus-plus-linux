@@ -2,13 +2,34 @@
 
 > **Linux-only fork notice:** This repository and its releases target Linux only. For the original Windows Notepad++ application, visit [notepad-plus-plus.org](https://notepad-plus-plus.org/).
 
-Last updated: 2026-02-14
+Last updated: 2026-02-15
 
 This guide covers ongoing maintenance for the AUR package:
 
 - package: `notepad-plus-plus-linux-bin`
 - AUR repo: `ssh://aur@aur.archlinux.org/notepad-plus-plus-linux-bin.git`
 - source files in this repo: `packaging/aur/notepad-plus-plus-linux-bin/`
+
+## CI automation option
+
+This repository includes `Publish AUR Package` workflow:
+
+- file: `.github/workflows/aur-publish.yml`
+- triggers:
+  - on published non-prerelease GitHub releases
+  - manual `workflow_dispatch` with a tag input
+
+Required repository secrets:
+
+1. `AUR_SSH_PRIVATE_KEY` (private key for your AUR account)
+2. `AUR_SSH_KEY_PASSPHRASE` (optional; only if key is encrypted)
+
+Notes:
+
+- Automation works best with a dedicated CI key for AUR publishing.
+- If you keep a passphrase-protected key, the workflow can still load it using
+  the `AUR_SSH_KEY_PASSPHRASE` secret.
+- If neither secret is configured, the workflow fails early and no publish is attempted.
 
 ## Prerequisites
 

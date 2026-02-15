@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <ctime>
+#include <filesystem>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -133,6 +136,57 @@ bool ReplaceTabsWithSpaces(std::string* line, int tabWidth) {
         *line = std::move(transformed);
     }
     return changed;
+}
+
+std::string SnippetVariableValue(const std::string& variableName, const std::string& filePathUtf8) {
+    const std::string normalized = AsciiLower(variableName);
+    if (normalized == "tm_filename") {
+        return std::filesystem::path(filePathUtf8).filename().string();
+    }
+    if (normalized == "tm_filename_base") {
+        return std::filesystem::path(filePathUtf8).stem().string();
+    }
+    if (normalized == "tm_directory") {
+        return std::filesystem::path(filePathUtf8).parent_path().string();
+    }
+    if (normalized == "current_year" ||
+        normalized == "current_month" ||
+        normalized == "current_date") {
+        std::time_t now = std::time(nullptr);
+        std::tm localNow{};
+#if defined(_WIN32)
+        localtime_s(&localNow, &now);
+#else
+        localtime_r(&now, &localNow);
+#endif
+        std::ostringstream stream;
+        if (normalized == "current_year") {
+            stream << (localNow.tm_year + 1900);
+            return stream.str();
+        }
+        if (normalized == "current_month") {
+            stream << (localNow.tm_mon + 1);
+            return stream.str();
+        }
+        stream << localNow.tm_mday;
+        return stream.str();
+    }
+    return {};
+}
+
+bool ParsePositiveInteger(std::string_view text, int* valueOut) {
+    if (valueOut == nullptr || text.empty()) {
+        return false;
+    }
+    int value = 0;
+    for (char ch : text) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        value = (value * 10) + (ch - '0');
+    }
+    *valueOut = value;
+    return true;
 }
 
 }  // namespace
@@ -507,6 +561,179 @@ bool ApplyBaselineCodeAction(
 
     *textUtf8 = JoinLines(split);
     return true;
+}
+
+BaselineSnippetExpansion ExpandBaselineSnippet(
+    const std::string& snippetTextUtf8,
+    const std::string& filePathUtf8) {
+    BaselineSnippetExpansion expansion;
+    std::map<int, std::string> placeholderValuesByIndex;
+    std::set<int> seenTabStops;
+
+    auto appendTabStop = [&expansion, &seenTabStops](int index, std::size_t start, std::size_t end) {
+        if (index <= 0) {
+            return;
+        }
+        if (seenTabStops.insert(index).second) {
+            expansion.tabStops.push_back(BaselineSnippetTabStop{index, start, end});
+        }
+    };
+
+    auto appendPlaceholder = [&](int index, const std::string& value) {
+        const std::size_t start = expansion.expandedTextUtf8.size();
+        expansion.expandedTextUtf8 += value;
+        const std::size_t end = expansion.expandedTextUtf8.size();
+        if (index == 0) {
+            expansion.finalCursor = start;
+            return;
+        }
+        appendTabStop(index, start, end);
+    };
+
+    for (std::size_t cursor = 0; cursor < snippetTextUtf8.size();) {
+        const char ch = snippetTextUtf8[cursor];
+        if (ch == '\\' && cursor + 1 < snippetTextUtf8.size()) {
+            const char escaped = snippetTextUtf8[cursor + 1];
+            if (escaped == '$' || escaped == '}' || escaped == '\\') {
+                expansion.expandedTextUtf8.push_back(escaped);
+                cursor += 2;
+                continue;
+            }
+        }
+
+        if (ch != '$') {
+            expansion.expandedTextUtf8.push_back(ch);
+            ++cursor;
+            continue;
+        }
+
+        if (cursor + 1 >= snippetTextUtf8.size()) {
+            expansion.expandedTextUtf8.push_back('$');
+            ++cursor;
+            continue;
+        }
+
+        const char next = snippetTextUtf8[cursor + 1];
+        if (next >= '0' && next <= '9') {
+            int index = 0;
+            ParsePositiveInteger(std::string_view(&snippetTextUtf8[cursor + 1], 1), &index);
+            const auto it = placeholderValuesByIndex.find(index);
+            appendPlaceholder(index, it == placeholderValuesByIndex.end() ? std::string{} : it->second);
+            cursor += 2;
+            continue;
+        }
+
+        if (next == '{') {
+            std::size_t endBrace = cursor + 2;
+            int nestedDepth = 1;
+            while (endBrace < snippetTextUtf8.size()) {
+                const char token = snippetTextUtf8[endBrace];
+                if (token == '{') {
+                    ++nestedDepth;
+                } else if (token == '}') {
+                    --nestedDepth;
+                    if (nestedDepth == 0) {
+                        break;
+                    }
+                }
+                ++endBrace;
+            }
+            if (endBrace >= snippetTextUtf8.size()) {
+                expansion.expandedTextUtf8.push_back('$');
+                ++cursor;
+                continue;
+            }
+
+            const std::string body = snippetTextUtf8.substr(cursor + 2, endBrace - (cursor + 2));
+            const std::size_t colonPos = body.find(':');
+            const std::string key = colonPos == std::string::npos ? body : body.substr(0, colonPos);
+            const std::string defaultValue = colonPos == std::string::npos ? std::string{} : body.substr(colonPos + 1);
+
+            int placeholderIndex = -1;
+            if (ParsePositiveInteger(key, &placeholderIndex)) {
+                std::string value = defaultValue;
+                const auto existingIt = placeholderValuesByIndex.find(placeholderIndex);
+                if (existingIt != placeholderValuesByIndex.end()) {
+                    value = existingIt->second;
+                } else if (placeholderIndex > 0) {
+                    placeholderValuesByIndex.insert_or_assign(placeholderIndex, value);
+                }
+                appendPlaceholder(placeholderIndex, value);
+            } else {
+                expansion.expandedTextUtf8 += SnippetVariableValue(key, filePathUtf8);
+            }
+            cursor = endBrace + 1;
+            continue;
+        }
+
+        if ((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || next == '_') {
+            std::size_t end = cursor + 1;
+            while (end < snippetTextUtf8.size()) {
+                const char token = snippetTextUtf8[end];
+                if ((token >= 'A' && token <= 'Z') ||
+                    (token >= 'a' && token <= 'z') ||
+                    (token >= '0' && token <= '9') ||
+                    token == '_') {
+                    ++end;
+                    continue;
+                }
+                break;
+            }
+            const std::string variable = snippetTextUtf8.substr(cursor + 1, end - (cursor + 1));
+            expansion.expandedTextUtf8 += SnippetVariableValue(variable, filePathUtf8);
+            cursor = end;
+            continue;
+        }
+
+        expansion.expandedTextUtf8.push_back('$');
+        ++cursor;
+    }
+
+    std::sort(expansion.tabStops.begin(), expansion.tabStops.end(), [](const BaselineSnippetTabStop& left, const BaselineSnippetTabStop& right) {
+        if (left.index != right.index) {
+            return left.index < right.index;
+        }
+        return left.start < right.start;
+    });
+
+    if (expansion.finalCursor == std::string::npos) {
+        expansion.finalCursor = expansion.expandedTextUtf8.size();
+    }
+    return expansion;
+}
+
+std::vector<BaselineCompletionItem> CollectBaselineCompletionItems(
+    const std::string& lexerName,
+    std::size_t maxItems) {
+    std::vector<BaselineCompletionItem> items;
+    const std::string normalizedLexer = AsciiLower(lexerName);
+
+    auto pushItem = [&items, maxItems](const std::string& label, const std::string& insertText, bool isSnippet) {
+        if (items.size() >= maxItems) {
+            return;
+        }
+        items.push_back(BaselineCompletionItem{label, insertText, isSnippet});
+    };
+
+    if (normalizedLexer == "python") {
+        pushItem("for-in loop", "for ${1:item} in ${2:items}:\n\t$0", true);
+        pushItem("if-main guard", "if __name__ == '__main__':\n\t$0", true);
+        pushItem("function", "def ${1:name}(${2:args}):\n\t$0", true);
+    } else if (normalizedLexer == "cpp") {
+        pushItem("for loop", "for (int ${1:i} = 0; ${1:i} < ${2:n}; ++${1:i}) {\n\t$0\n}", true);
+        pushItem("if block", "if (${1:condition}) {\n\t$0\n}", true);
+        pushItem("std::cout", "std::cout << ${1:value} << std::endl;", true);
+    } else if (normalizedLexer == "markdown") {
+        pushItem("heading", "## ${1:Heading}\n\n$0", true);
+        pushItem("code fence", "```$1\n$0\n```", true);
+        pushItem("link", "[${1:text}](${2:url})$0", true);
+    } else if (normalizedLexer == "json") {
+        pushItem("object pair", "\"${1:key}\": ${2:value}$0", true);
+    } else {
+        pushItem("generic snippet", "${1:text}$0", true);
+    }
+
+    return items;
 }
 
 }  // namespace npp::ui
