@@ -108,8 +108,9 @@ Rules:
 2. Formatter execution is out-of-process via the declared extension entrypoint.
 3. Formatter input is the current document content over stdin.
 4. Formatter output must be full-document text over stdout.
-5. On formatter failure, the host reports an error and preserves original content.
-6. If no formatter matches, host fallback formatter behavior applies.
+5. Host applies user-configured timeout and retry limits for formatter execution.
+6. On formatter failure, the host reports an error and preserves original content.
+7. If no formatter matches, host fallback formatter behavior applies.
 
 ## Security Model
 

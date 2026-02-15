@@ -24,6 +24,7 @@ Previous plan snapshots:
 - [ ] Keep `master` as the stable release line after `v1.0.0`.
 - [ ] Continue feature delivery on `ga-dev-weekN` branches and merge in controlled batches.
 - [ ] At the end of each completed section below, cut a tagged prerelease and publish notes/checklist updates.
+- [ ] On every release, update release notes/checklist plus `README.md`, `TODO.md`, and `docs/roadmap.md` in the same release train.
 
 ## Post-GA roadmap streams
 
@@ -40,7 +41,7 @@ Previous plan snapshots:
 
 ### Stream B - Language intelligence and formatting (`v1.2.x` target)
 
-- [ ] Add formatter timeout/retry policy with visible per-language status.
+- [x] Add formatter timeout/retry policy with visible per-language status.
 - [ ] Add per-project language overrides and formatter settings file support.
 - [ ] Add richer code actions UI with preview before apply.
 - [ ] Add inline diagnostics quick-fix affordances.

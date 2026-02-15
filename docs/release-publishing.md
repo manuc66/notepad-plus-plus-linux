@@ -2,7 +2,7 @@
 
 > **Linux-only fork notice:** This repository and its releases target Linux only. For the original Windows Notepad++ application, visit [notepad-plus-plus.org](https://notepad-plus-plus.org/).
 
-Last updated: 2026-02-14
+Last updated: 2026-02-15
 
 ## Automation
 
@@ -79,6 +79,15 @@ git push origin v0.6.0
 The workflow will build, checksum, sign (if configured), and attach artifacts to the GitHub release for that tag.
 Tags containing a pre-release suffix (for example `-beta.3`, `-rc.1`) are
 published as GitHub prereleases and are not marked as "latest".
+
+## Documentation sync gate (required per release)
+
+Before and during every release cut, keep these documents aligned with the candidate:
+
+1. Release notes/checklist: `docs/releases/<version>.md` and `docs/releases/<version>-checklist.md`
+2. Top-level status snapshot: `README.md`
+3. Active execution tracker: `TODO.md`
+4. Milestone-level plan: `docs/roadmap.md`
 
 ## AUR follow-up (`notepad-plus-plus-linux-bin`)
 

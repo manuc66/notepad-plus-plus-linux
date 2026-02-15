@@ -862,6 +862,18 @@ std::vector<std::string> FormatterLanguageCandidates(
     return std::vector<std::string>(candidates.begin(), candidates.end());
 }
 
+std::string PrimaryFormatterLanguageKey(
+    const std::string& lexerName,
+    const std::string& languageId) {
+    if (!languageId.empty()) {
+        return AsciiLower(languageId);
+    }
+    if (!lexerName.empty()) {
+        return AsciiLower(lexerName);
+    }
+    return "text";
+}
+
 bool FormatterContributionMatchesLanguage(
     const npp::platform::ExtensionManifest::FormatterContribution& contribution,
     const std::string& lexerName,
@@ -1461,12 +1473,14 @@ void MainWindow::BuildMenus() {
 
 void MainWindow::BuildStatusBar() {
     _diagnosticsStatusLabel = new QLabel(this);
+    _formatterStatusLabel = new QLabel(this);
     _languageStatusLabel = new QLabel(this);
     _encodingStatusLabel = new QLabel(this);
     _eolStatusLabel = new QLabel(this);
     _cursorStatusLabel = new QLabel(this);
 
     statusBar()->addPermanentWidget(_diagnosticsStatusLabel);
+    statusBar()->addPermanentWidget(_formatterStatusLabel);
     statusBar()->addPermanentWidget(_languageStatusLabel);
     statusBar()->addPermanentWidget(_encodingStatusLabel);
     statusBar()->addPermanentWidget(_eolStatusLabel);
@@ -2223,6 +2237,9 @@ void MainWindow::UpdateCursorStatus() {
         if (_diagnosticsStatusLabel) {
             _diagnosticsStatusLabel->setText(tr("Diagnostics: 0"));
         }
+        if (_formatterStatusLabel) {
+            _formatterStatusLabel->setText(tr("Formatter: idle"));
+        }
         return;
     }
 
@@ -2257,11 +2274,17 @@ void MainWindow::UpdateCursorStatus() {
         _diagnosticsStatusLabel->setText(
             tr("Diagnostics: %1").arg(diagnosticCount));
     }
+    if (_formatterStatusLabel) {
+        _formatterStatusLabel->setText(FormatterStatusTextForEditor(editor));
+    }
 }
 
 void MainWindow::UpdateStatusBarWidgetVisibility() {
     if (_diagnosticsStatusLabel) {
         _diagnosticsStatusLabel->setVisible(_editorSettings.statusWidgetDiagnostics);
+    }
+    if (_formatterStatusLabel) {
+        _formatterStatusLabel->setVisible(_editorSettings.statusWidgetFormatter);
     }
     if (_languageStatusLabel) {
         _languageStatusLabel->setVisible(_editorSettings.statusWidgetLanguage);
@@ -2302,6 +2325,37 @@ void MainWindow::ScheduleStatusBarDiagnosticsRefresh(ScintillaEditBase *editor) 
     if (_statusDiagnosticsTimer) {
         _statusDiagnosticsTimer->start(250);
     }
+}
+
+void MainWindow::RecordFormatterStatus(
+    const std::string &lexerName,
+    const std::string &languageId,
+    const QString &statusText) {
+    const std::string key = PrimaryFormatterLanguageKey(lexerName, languageId);
+    _formatterStatusByLanguage.insert_or_assign(key, ToUtf8(statusText));
+    if (CurrentEditor()) {
+        UpdateCursorStatus();
+    }
+}
+
+QString MainWindow::FormatterStatusTextForEditor(ScintillaEditBase *editor) const {
+    if (!editor) {
+        return tr("Formatter: idle");
+    }
+    const auto stateIt = _editorStates.find(editor);
+    if (stateIt == _editorStates.end()) {
+        return tr("Formatter: idle");
+    }
+    const std::string lexerName = stateIt->second.lexerName.empty() ? "null" : stateIt->second.lexerName;
+    const std::string languageId = npp::ui::MapLexerToLspLanguageId(lexerName).empty()
+        ? lexerName
+        : npp::ui::MapLexerToLspLanguageId(lexerName);
+    const std::string key = PrimaryFormatterLanguageKey(lexerName, languageId);
+    const auto it = _formatterStatusByLanguage.find(key);
+    if (it == _formatterStatusByLanguage.end() || it->second.empty()) {
+        return tr("Formatter: idle");
+    }
+    return tr("Formatter: %1").arg(ToQString(it->second));
 }
 
 void MainWindow::OnFind() {
@@ -3061,13 +3115,19 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
         ? lexerName
         : npp::ui::MapLexerToLspLanguageId(lexerName);
     const std::string formatterProfile = ResolveFormatterProfileForLanguage(lexerName, languageId);
+    const int formatterTimeoutMs = std::clamp(_editorSettings.formatterTimeoutMs, 1000, 120000);
+    const int formatterRetryCount = std::clamp(_editorSettings.formatterRetryCount, 0, 3);
+    const int formatterAttemptLimit = formatterRetryCount + 1;
 
     std::string formatterName;
     std::string outputText;
     bool formatterSupported = false;
     bool extensionFormatterSucceeded = false;
+    bool usedBuiltInFormatter = false;
     bool allowExtensionFormatter = true;
     bool allowBuiltInFormatter = true;
+    std::string extensionFailureDetail;
+    int extensionFailureAttempts = 0;
     if (_safeModeNoExtensions) {
         allowExtensionFormatter = false;
     }
@@ -3111,6 +3171,7 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
                         "process.spawn",
                         "format document");
                     if (!permissionGranted.ok() || !(*permissionGranted.value)) {
+                        extensionFailureDetail = "permission denied";
                         continue;
                     }
 
@@ -3118,44 +3179,74 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
                     if (formatterEntrypoint.is_relative()) {
                         formatterEntrypoint = std::filesystem::path(extension.installPath) / formatterEntrypoint;
                     }
+                    const std::string displayName = extension.manifest.name.empty()
+                        ? extension.manifest.id
+                        : extension.manifest.name;
 
-                    QProcess process(this);
-                    process.setProgram(ToQString(formatterEntrypoint.string()));
-                    process.setArguments(BuildFormatterArguments(
-                        contribution.args,
-                        stateIt->second.filePathUtf8,
-                        languageId,
-                        _editorSettings.tabWidth));
-                    process.setWorkingDirectory(ToQString(extension.installPath));
-                    process.start();
-                    if (!process.waitForStarted(5000)) {
-                        continue;
+                    for (int attempt = 1; attempt <= formatterAttemptLimit; ++attempt) {
+                        QProcess process(this);
+                        process.setProgram(ToQString(formatterEntrypoint.string()));
+                        process.setArguments(BuildFormatterArguments(
+                            contribution.args,
+                            stateIt->second.filePathUtf8,
+                            languageId,
+                            _editorSettings.tabWidth));
+                        process.setWorkingDirectory(ToQString(extension.installPath));
+                        process.start();
+                        if (!process.waitForStarted(5000)) {
+                            extensionFailureDetail = "failed to start";
+                            extensionFailureAttempts = attempt;
+                            continue;
+                        }
+
+                        process.write(inputText.data(), static_cast<qint64>(inputText.size()));
+                        process.closeWriteChannel();
+                        if (!process.waitForFinished(formatterTimeoutMs)) {
+                            process.kill();
+                            process.waitForFinished(1000);
+                            extensionFailureDetail = "timed out after " +
+                                std::to_string(formatterTimeoutMs) + " ms";
+                            extensionFailureAttempts = attempt;
+                            continue;
+                        }
+                        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+                            extensionFailureDetail = "exit code " + std::to_string(process.exitCode());
+                            extensionFailureAttempts = attempt;
+                            continue;
+                        }
+
+                        const QByteArray stdOut = process.readAllStandardOutput();
+                        const std::string formattedUtf8(
+                            stdOut.constData(),
+                            static_cast<size_t>(stdOut.size()));
+                        if (!IsValidUtf8(formattedUtf8)) {
+                            extensionFailureDetail = "produced invalid UTF-8 output";
+                            extensionFailureAttempts = attempt;
+                            continue;
+                        }
+
+                        formatterSupported = true;
+                        extensionFormatterSucceeded = true;
+                        formatterName = displayName;
+                        outputText = NormalizeEol(formattedUtf8, stateIt->second.eolMode);
+                        extensionFailureDetail.clear();
+                        break;
                     }
 
-                    process.write(inputText.data(), static_cast<qint64>(inputText.size()));
-                    process.closeWriteChannel();
-                    if (!process.waitForFinished(60000)) {
-                        process.kill();
-                        process.waitForFinished(1000);
-                        continue;
-                    }
-                    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-                        continue;
-                    }
-
-                    const QByteArray stdOut = process.readAllStandardOutput();
-                    const std::string formattedUtf8(stdOut.constData(), static_cast<size_t>(stdOut.size()));
-                    if (!IsValidUtf8(formattedUtf8)) {
-                        continue;
+                    if (!extensionFormatterSucceeded && !extensionFailureDetail.empty()) {
+                        extensionFailureDetail =
+                            (extension.manifest.name.empty() ? extension.manifest.id : extension.manifest.name) +
+                            " " + extensionFailureDetail;
+                        if (extensionFailureAttempts > 1) {
+                            extensionFailureDetail += " after " + std::to_string(extensionFailureAttempts) +
+                                " attempts";
+                        }
                     }
 
-                    formatterSupported = true;
-                    extensionFormatterSucceeded = true;
-                    formatterName = extension.manifest.name.empty() ? extension.manifest.id : extension.manifest.name;
-                    outputText = NormalizeEol(formattedUtf8, stateIt->second.eolMode);
-                    break;
+                    if (extensionFormatterSucceeded) {
+                        break;
+                    }
                 }
-
                 if (extensionFormatterSucceeded) {
                     break;
                 }
@@ -3171,9 +3262,16 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
         formatterSupported = builtInResult.supported;
         formatterName = builtInResult.formatterName;
         outputText = NormalizeEol(builtInResult.formattedTextUtf8, stateIt->second.eolMode);
+        usedBuiltInFormatter = builtInResult.supported;
     }
 
     if (!formatterSupported) {
+        QString formatterStatus = tr("unavailable (%1)")
+            .arg(FormatterProfileToLabel(formatterProfile));
+        if (!extensionFailureDetail.empty()) {
+            formatterStatus = tr("failed: %1").arg(ToQString(extensionFailureDetail));
+        }
+        RecordFormatterStatus(lexerName, languageId, formatterStatus);
         if (showUserMessages) {
             statusBar()->showMessage(
                 tr("No formatter available for %1 (profile: %2)")
@@ -3185,6 +3283,13 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
     }
 
     if (outputText == inputText) {
+        QString formatterStatus = tr("%1 (no changes)").arg(ToQString(formatterName));
+        if (usedBuiltInFormatter && !extensionFailureDetail.empty()) {
+            formatterStatus = tr("%1 (fallback from %2)")
+                .arg(ToQString(formatterName))
+                .arg(ToQString(extensionFailureDetail));
+        }
+        RecordFormatterStatus(lexerName, languageId, formatterStatus);
         if (showUserMessages) {
             statusBar()->showMessage(
                 tr("Document already formatted (%1)").arg(ToQString(formatterName)),
@@ -3199,6 +3304,13 @@ bool MainWindow::FormatEditorWithAvailableFormatter(
     if (formattedApplied) {
         *formattedApplied = true;
     }
+    QString formatterStatus = tr("formatted via %1").arg(ToQString(formatterName));
+    if (usedBuiltInFormatter && !extensionFailureDetail.empty()) {
+        formatterStatus = tr("%1 (fallback from %2)")
+            .arg(ToQString(formatterName))
+            .arg(ToQString(extensionFailureDetail));
+    }
+    RecordFormatterStatus(lexerName, languageId, formatterStatus);
     if (showUserMessages) {
         statusBar()->showMessage(
             tr("Formatted document with %1").arg(ToQString(formatterName)),
@@ -3594,6 +3706,8 @@ void MainWindow::OnPreferences() {
     statusWidgetLanguageCheck->setChecked(_editorSettings.statusWidgetLanguage);
     auto *statusWidgetDiagnosticsCheck = new QCheckBox(tr("Status bar: diagnostics count"), &dialog);
     statusWidgetDiagnosticsCheck->setChecked(_editorSettings.statusWidgetDiagnostics);
+    auto *statusWidgetFormatterCheck = new QCheckBox(tr("Status bar: formatter status"), &dialog);
+    statusWidgetFormatterCheck->setChecked(_editorSettings.statusWidgetFormatter);
     auto *updateChannelCombo = new QComboBox(&dialog);
     updateChannelCombo->addItem(tr("Stable"), QStringLiteral("stable"));
     updateChannelCombo->addItem(tr("Candidate"), QStringLiteral("candidate"));
@@ -3621,6 +3735,14 @@ void MainWindow::OnPreferences() {
     auto *formatterOverridesEdit = new QLineEdit(&dialog);
     formatterOverridesEdit->setPlaceholderText(tr("python=builtin, json=extension:ross.sample.formatter"));
     formatterOverridesEdit->setText(FormatterOverrideCsvString(_editorSettings.formatterProfilesByLanguage));
+    auto *formatterTimeoutSpin = new QSpinBox(&dialog);
+    formatterTimeoutSpin->setRange(1000, 120000);
+    formatterTimeoutSpin->setSingleStep(1000);
+    formatterTimeoutSpin->setSuffix(tr(" ms"));
+    formatterTimeoutSpin->setValue(std::clamp(_editorSettings.formatterTimeoutMs, 1000, 120000));
+    auto *formatterRetrySpin = new QSpinBox(&dialog);
+    formatterRetrySpin->setRange(0, 3);
+    formatterRetrySpin->setValue(std::clamp(_editorSettings.formatterRetryCount, 0, 3));
     auto *restoreSessionOnStartupCheck = new QCheckBox(tr("Restore previous session on startup"), &dialog);
     restoreSessionOnStartupCheck->setChecked(_editorSettings.restoreSessionOnStartup);
     auto *perProjectSessionStorageCheck = new QCheckBox(tr("Use per-project session storage"), &dialog);
@@ -3647,11 +3769,14 @@ void MainWindow::OnPreferences() {
     form->addRow(QString(), statusWidgetEolCheck);
     form->addRow(QString(), statusWidgetLanguageCheck);
     form->addRow(QString(), statusWidgetDiagnosticsCheck);
+    form->addRow(QString(), statusWidgetFormatterCheck);
     form->addRow(tr("Update channel:"), updateChannelCombo);
     form->addRow(QString(), formatOnSaveCheck);
     form->addRow(tr("Format-on-save languages:"), formatOnSaveLanguagesEdit);
     form->addRow(tr("Default formatter profile:"), formatterDefaultProfileCombo);
     form->addRow(tr("Formatter overrides:"), formatterOverridesEdit);
+    form->addRow(tr("Formatter timeout:"), formatterTimeoutSpin);
+    form->addRow(tr("Formatter retries:"), formatterRetrySpin);
     form->addRow(QString(), restoreSessionOnStartupCheck);
     form->addRow(QString(), perProjectSessionStorageCheck);
     form->addRow(QString(), autoSaveOnFocusLostCheck);
@@ -3697,12 +3822,15 @@ void MainWindow::OnPreferences() {
     _editorSettings.statusWidgetEol = statusWidgetEolCheck->isChecked();
     _editorSettings.statusWidgetLanguage = statusWidgetLanguageCheck->isChecked();
     _editorSettings.statusWidgetDiagnostics = statusWidgetDiagnosticsCheck->isChecked();
+    _editorSettings.statusWidgetFormatter = statusWidgetFormatterCheck->isChecked();
     _editorSettings.updateChannel = NormalizeUpdateChannel(ToUtf8(updateChannelCombo->currentData().toString()));
     _editorSettings.formatOnSaveEnabled = formatOnSaveCheck->isChecked();
     _editorSettings.formatOnSaveLanguages = ParseLanguageCsvList(ToUtf8(formatOnSaveLanguagesEdit->text()));
     _editorSettings.formatterDefaultProfile =
         NormalizeFormatterProfile(ToUtf8(formatterDefaultProfileCombo->currentData().toString()));
     _editorSettings.formatterProfilesByLanguage = std::move(formatterOverrides);
+    _editorSettings.formatterTimeoutMs = std::clamp(formatterTimeoutSpin->value(), 1000, 120000);
+    _editorSettings.formatterRetryCount = std::clamp(formatterRetrySpin->value(), 0, 3);
     _editorSettings.restoreSessionOnStartup = restoreSessionOnStartupCheck->isChecked();
     _editorSettings.usePerProjectSessionStorage =
         _editorSettings.restoreSessionOnStartup &&
@@ -6049,6 +6177,7 @@ void MainWindow::ApplyWorkspaceLayoutPreset(const std::string &presetId) {
         _editorSettings.statusWidgetEol = true;
         _editorSettings.statusWidgetLanguage = true;
         _editorSettings.statusWidgetDiagnostics = true;
+        _editorSettings.statusWidgetFormatter = true;
     } else if (presetId == "writing") {
         _editorSettings.wrapEnabled = true;
         _editorSettings.showLineNumbers = false;
@@ -6058,6 +6187,7 @@ void MainWindow::ApplyWorkspaceLayoutPreset(const std::string &presetId) {
         _editorSettings.statusWidgetEol = false;
         _editorSettings.statusWidgetLanguage = true;
         _editorSettings.statusWidgetDiagnostics = false;
+        _editorSettings.statusWidgetFormatter = false;
     } else if (presetId == "debugging") {
         _editorSettings.wrapEnabled = false;
         _editorSettings.showLineNumbers = true;
@@ -6067,6 +6197,7 @@ void MainWindow::ApplyWorkspaceLayoutPreset(const std::string &presetId) {
         _editorSettings.statusWidgetEol = true;
         _editorSettings.statusWidgetLanguage = true;
         _editorSettings.statusWidgetDiagnostics = true;
+        _editorSettings.statusWidgetFormatter = true;
     } else {
         return;
     }
@@ -6762,6 +6893,7 @@ void MainWindow::LoadEditorSettings() {
     _editorSettings.statusWidgetEol = obj.value(QStringLiteral("statusWidgetEol")).toBool(true);
     _editorSettings.statusWidgetLanguage = obj.value(QStringLiteral("statusWidgetLanguage")).toBool(true);
     _editorSettings.statusWidgetDiagnostics = obj.value(QStringLiteral("statusWidgetDiagnostics")).toBool(true);
+    _editorSettings.statusWidgetFormatter = obj.value(QStringLiteral("statusWidgetFormatter")).toBool(true);
     const QJsonValue updateChannelValue = obj.value(QStringLiteral("updateChannel"));
     if (updateChannelValue.isString()) {
         _editorSettings.updateChannel = NormalizeUpdateChannel(ToUtf8(updateChannelValue.toString()));
@@ -6769,6 +6901,14 @@ void MainWindow::LoadEditorSettings() {
     _editorSettings.formatOnSaveEnabled = obj.value(QStringLiteral("formatOnSaveEnabled")).toBool(false);
     _editorSettings.formatterDefaultProfile = NormalizeFormatterProfile(
         ToUtf8(obj.value(QStringLiteral("formatterDefaultProfile")).toString(QStringLiteral("auto"))));
+    _editorSettings.formatterTimeoutMs = std::clamp(
+        obj.value(QStringLiteral("formatterTimeoutMs")).toInt(15000),
+        1000,
+        120000);
+    _editorSettings.formatterRetryCount = std::clamp(
+        obj.value(QStringLiteral("formatterRetryCount")).toInt(1),
+        0,
+        3);
     _editorSettings.splitViewMode = std::clamp(
         obj.value(QStringLiteral("splitViewMode")).toInt(kSplitModeDisabled),
         kSplitModeDisabled,
@@ -6949,11 +7089,18 @@ void MainWindow::SaveEditorSettings() const {
     settingsObject.insert(QStringLiteral("statusWidgetEol"), _editorSettings.statusWidgetEol);
     settingsObject.insert(QStringLiteral("statusWidgetLanguage"), _editorSettings.statusWidgetLanguage);
     settingsObject.insert(QStringLiteral("statusWidgetDiagnostics"), _editorSettings.statusWidgetDiagnostics);
+    settingsObject.insert(QStringLiteral("statusWidgetFormatter"), _editorSettings.statusWidgetFormatter);
     settingsObject.insert(QStringLiteral("updateChannel"), ToQString(NormalizeUpdateChannel(_editorSettings.updateChannel)));
     settingsObject.insert(QStringLiteral("formatOnSaveEnabled"), _editorSettings.formatOnSaveEnabled);
     settingsObject.insert(
         QStringLiteral("formatterDefaultProfile"),
         ToQString(NormalizeFormatterProfile(_editorSettings.formatterDefaultProfile)));
+    settingsObject.insert(
+        QStringLiteral("formatterTimeoutMs"),
+        std::clamp(_editorSettings.formatterTimeoutMs, 1000, 120000));
+    settingsObject.insert(
+        QStringLiteral("formatterRetryCount"),
+        std::clamp(_editorSettings.formatterRetryCount, 0, 3));
     settingsObject.insert(QStringLiteral("splitViewMode"), _editorSettings.splitViewMode);
     settingsObject.insert(QStringLiteral("minimapEnabled"), _editorSettings.minimapEnabled);
     settingsObject.insert(QStringLiteral("fileBrowserVisible"), _editorSettings.fileBrowserVisible);

@@ -93,6 +93,10 @@ When `Format Document` selects your formatter:
 3. Formatter must return full formatted document on `stdout`.
 4. Exit code must be `0` for success.
 5. Invalid UTF-8 or non-zero exit keeps the original document unchanged.
+6. Host execution timeout/retry policy is user-configurable in Preferences:
+   - `Formatter timeout`
+   - `Formatter retries`
+7. Formatter outcome is surfaced in the status bar (`Formatter: ...`) per language.
 
 Permissions:
 

@@ -40,6 +40,7 @@ GA status: complete (`https://github.com/RossEngineering/notepad-plus-plus-linux
 ### M9 - Language intelligence and formatting (`v1.2.x`)
 
 1. Add robust formatter orchestration (timeouts, retries, deterministic fallbacks).
+   - Baseline delivered: configurable timeout/retry policy + per-language formatter status visibility.
 2. Add project-local language/formatter overrides.
 3. Expand code-action UX with preview + selective apply support.
 4. Increase built-in language defaults and smarter auto-detect confidence handling.

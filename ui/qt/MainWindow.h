@@ -85,10 +85,13 @@ private:
 		bool statusWidgetEol = true;
 		bool statusWidgetLanguage = true;
 		bool statusWidgetDiagnostics = true;
+		bool statusWidgetFormatter = true;
 		bool formatOnSaveEnabled = false;
 		std::vector<std::string> formatOnSaveLanguages;
 		std::string formatterDefaultProfile = "auto";
 		std::map<std::string, std::string> formatterProfilesByLanguage;
+		int formatterTimeoutMs = 15000;
+		int formatterRetryCount = 1;
 		int splitViewMode = 0;
 		bool minimapEnabled = false;
 		bool restoreSessionOnStartup = true;
@@ -165,6 +168,11 @@ private:
 	void UpdateStatusBarWidgetVisibility();
 	void RefreshStatusBarDiagnostics(ScintillaEditBase *editor);
 	void ScheduleStatusBarDiagnosticsRefresh(ScintillaEditBase *editor);
+	void RecordFormatterStatus(
+		const std::string &lexerName,
+		const std::string &languageId,
+		const QString &statusText);
+	QString FormatterStatusTextForEditor(ScintillaEditBase *editor) const;
 	void ApplyWorkspaceLayoutPreset(const std::string &presetId);
 
 	void OnFind();
@@ -361,6 +369,7 @@ private:
 	ScintillaEditBase *_splitEditor = nullptr;
 	ScintillaEditBase *_minimapEditor = nullptr;
 	QLabel *_diagnosticsStatusLabel = nullptr;
+	QLabel *_formatterStatusLabel = nullptr;
 	QLabel *_languageStatusLabel = nullptr;
 	QLabel *_encodingStatusLabel = nullptr;
 	QLabel *_eolStatusLabel = nullptr;
@@ -374,6 +383,7 @@ private:
 	std::map<ScintillaEditBase *, EditorState> _editorStates;
 	std::map<ScintillaEditBase *, std::uint64_t> _lspSessionByEditor;
 	std::map<ScintillaEditBase *, int> _baselineDiagnosticCountByEditor;
+	std::map<std::string, std::string> _formatterStatusByLanguage;
 	std::map<std::string, QAction *> _actionsById;
 	EditorSettings _editorSettings;
 	ThemeSettings _themeSettings;
