@@ -91,8 +91,20 @@ Before and during every release cut, keep these documents aligned with the candi
 
 ## AUR follow-up (`notepad-plus-plus-linux-bin`)
 
-After each tagged release intended for Arch users, update and publish the
-AUR binary package metadata from:
+Automated path:
+
+- workflow: `.github/workflows/aur-publish.yml`
+- triggers:
+  - published non-prerelease GitHub releases
+  - manual dispatch with `tag` input
+- required secrets:
+  - `AUR_SSH_PRIVATE_KEY`
+  - `AUR_SSH_KEY_PASSPHRASE` (optional if key is encrypted)
+
+Manual fallback:
+
+After each tagged release intended for Arch users, update and publish AUR
+binary package metadata from:
 
 - `packaging/aur/notepad-plus-plus-linux-bin/`
 
