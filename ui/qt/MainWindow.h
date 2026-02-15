@@ -18,11 +18,16 @@
 
 class QAction;
 class QCloseEvent;
+class QDockWidget;
 class QEvent;
+class QFileSystemModel;
 class QLabel;
+class QModelIndex;
+class QPoint;
 class QSplitter;
 class QTabWidget;
 class QTimer;
+class QTreeView;
 class QWidget;
 class ScintillaEditBase;
 
@@ -59,6 +64,16 @@ private:
 		std::string lexerReason;
 	};
 
+	struct SavedSearchProfile {
+		std::string name;
+		std::string needleUtf8;
+		std::string replacementUtf8;
+		std::string scopePathUtf8;
+		std::string includeGlobsCsv = "*";
+		bool matchCase = false;
+		bool groupByFile = true;
+	};
+
 	struct EditorSettings {
 		int tabWidth = 4;
 		bool wrapEnabled = false;
@@ -89,6 +104,10 @@ private:
 		std::string skinId = "builtin.light";
 		std::string iconVariant = "auto";
 		std::string updateChannel = "stable";
+		bool fileBrowserVisible = false;
+		std::vector<SavedSearchProfile> savedSearchProfiles;
+		std::vector<std::string> searchScopeHistory;
+		std::vector<std::string> searchIncludePatternHistory;
 	};
 
 	struct ThemeSettings {
@@ -123,6 +142,7 @@ private:
 	void BuildStatusBar();
 	void BuildActions();
 	void BuildTabs();
+	void BuildFileBrowserDock();
 
 	ScintillaEditBase *CreateEditor();
 	ScintillaEditBase *CurrentEditor() const;
@@ -142,8 +162,18 @@ private:
 	void OnFind();
 	void OnReplace();
 	void OnFindInFiles();
+	void OnCreateSessionTemplate(const std::string &templateId);
 	void OnGoToLine();
 	void OnFormatDocument();
+	void OnToggleFileBrowser();
+	void OnRefreshFileBrowser();
+	void OnOpenFileBrowserRootFromCurrentFile();
+	void OnGitStatus();
+	void OnGitDiffCurrentFile();
+	void OnGitStageCurrentFile();
+	void OnGitUnstageCurrentFile();
+	void OnGitBlameCurrentLine();
+	void OnGitDiscardCurrentHunk();
 	bool FormatEditorWithAvailableFormatter(
 		ScintillaEditBase *editor,
 		bool showUserMessages,
@@ -282,6 +312,22 @@ private:
 	std::string ResolveDefaultUpdateChannelFromInstall() const;
 	std::string ResolveLocalExtensionMarketplaceIndexPath() const;
 	std::string BuildCrashReportBundleJson();
+	std::string CurrentEditorFilePathUtf8() const;
+	std::string CurrentEditorDirectoryUtf8() const;
+	std::string DetermineGitRepositoryRootUtf8(const std::string &startDirectoryUtf8) const;
+	std::string RelativePathFromRepoRootUtf8(
+		const std::string &repoRootUtf8,
+		const std::string &absolutePathUtf8) const;
+	bool RunGitCommand(
+		const std::string &repoRootUtf8,
+		const QStringList &arguments,
+		QString *stdOut,
+		QString *stdErr,
+		int timeoutMs = 15000) const;
+	void OpenFileFromFileBrowserIndex(const QModelIndex &index);
+	void ShowFileBrowserContextMenu(const QPoint &pos);
+	void ApplyFileBrowserNameFilter(const QString &filterText);
+	void RefreshFileBrowserRoot(const QString &preferredRoot = QString());
 	static QString EncodingLabel(TextEncoding encoding);
 	static std::string ToUtf8(const QString &value);
 	static QString ToQString(const std::string &value);
@@ -300,6 +346,9 @@ private:
 	ScintillaEditBase *_splitEditor = nullptr;
 	ScintillaEditBase *_minimapEditor = nullptr;
 	QLabel *_cursorStatusLabel = nullptr;
+	QDockWidget *_fileBrowserDock = nullptr;
+	QTreeView *_fileBrowserTree = nullptr;
+	QFileSystemModel *_fileBrowserModel = nullptr;
 
 	std::map<ScintillaEditBase *, EditorState> _editorStates;
 	std::map<ScintillaEditBase *, std::uint64_t> _lspSessionByEditor;
