@@ -12,6 +12,7 @@
 
 #include "LinuxDiagnosticsService.h"
 #include "LinuxExtensionService.h"
+#include "TabBarDoubleClickController.h"
 #include "LinuxFileSystemService.h"
 #include "LinuxLspClientService.h"
 #include "LinuxPathService.h"
@@ -454,7 +455,7 @@ private:
 	bool _hasPersistedSettings = false;
 	bool _closingApplication = false;
 	bool _suppressAutoCloseHandler = false;
-	bool _suppressNextTabBarDoubleClick = false;
+	TabBarDoubleClickController _tabBarDoubleClickController;
 	bool _applyingSnippetProgrammaticEdit = false;
 	QTimer *_crashRecoveryTimer = nullptr;
 	QTimer *_autoSaveTimer = nullptr;

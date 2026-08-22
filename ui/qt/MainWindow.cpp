@@ -1,4 +1,6 @@
 #include "MainWindow.h"
+
+#include "TabBarDoubleClickController.h"
 #include "EditorSettingsMigration.h"
 #include "LanguageAwareFormatter.h"
 #include "LanguageDetection.h"
@@ -1556,18 +1558,19 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     }
 
     if (event != nullptr && event->type() == QEvent::MouseButtonPress) {
-        _suppressNextTabBarDoubleClick = false;
+        _tabBarDoubleClickController.OnMouseButtonPress();
     }
 
     if (event != nullptr && event->type() == QEvent::MouseButtonDblClick &&
         _tabs && watched == _tabs->tabBar()) {
-        if (_suppressNextTabBarDoubleClick) {
-            _suppressNextTabBarDoubleClick = false;
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        const int tabIndex = _tabs->tabBar()->tabAt(mouseEvent->position().toPoint());
+        bool wasSuppressed = false;
+        if (_tabBarDoubleClickController.OnDoubleClick(tabIndex, &wasSuppressed)) {
+            NewTab();
             return true;
         }
-        auto *mouseEvent = static_cast<QMouseEvent *>(event);
-        if (_tabs->tabBar()->tabAt(mouseEvent->position().toPoint()) == -1) {
-            NewTab();
+        if (wasSuppressed || tabIndex < 0) {
             return true;
         }
     }
@@ -2024,7 +2027,7 @@ void MainWindow::BuildTabs() {
     hostLayout->addWidget(_rootSplitter);
 
     connect(_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
-        _suppressNextTabBarDoubleClick = true;
+        _tabBarDoubleClickController.OnTabCloseRequested();
         CloseTabAt(index);
     });
 
