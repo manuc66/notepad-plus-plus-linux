@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "NppTabBar.h"
+#include "TabSwitchMenuEntries.h"
 #include "EditorSettingsMigration.h"
 #include "LanguageAwareFormatter.h"
 #include "LanguageDetection.h"
@@ -1828,11 +1829,15 @@ void MainWindow::RebuildTabSwitchMenu(QMenu *menu) {
     menu->clear();
     const int count = _tabs ? _tabs->count() : 0;
     const int current = _tabs ? _tabs->currentIndex() : -1;
-    for (int index = 0; index < count; ++index) {
-        const QString title = _tabs->tabText(index);
-        QAction *action = menu->addAction(title);
+    const auto entries = BuildTabSwitchEntries(count, current, [this](int index) {
+        return _tabs->tabText(index).toStdString();
+    });
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto &entry = entries[i];
+        QAction *action = menu->addAction(QString::fromStdString(entry.titleUtf8));
         action->setCheckable(true);
-        action->setChecked(index == current);
+        action->setChecked(entry.isCurrent);
+        const int index = static_cast<int>(i);
         connect(action, &QAction::triggered, this, [this, index]() {
             if (!_tabs || index < 0 || index >= _tabs->count()) {
                 return;
