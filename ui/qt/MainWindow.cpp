@@ -58,6 +58,9 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -66,8 +69,11 @@
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QStyle>
 #include <QSysInfo>
+#include <QTabBar>
 #include <QTabWidget>
+#include <QToolButton>
 #include <QTextEdit>
 #include <QTimer>
 #include <QTreeView>
@@ -91,6 +97,47 @@ QString FileNameFromPath(const std::string &pathUtf8) {
         return QStringLiteral("Untitled");
     }
     return QString::fromStdString(std::filesystem::path(pathUtf8).filename().string());
+}
+
+QIcon SmoothIcon(const std::function<void(QPainter &, int)> &draw) {
+    const int renderSize = 32;
+    QPixmap pixmap(renderSize, renderSize);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    draw(painter, renderSize);
+    painter.end();
+    return QIcon(pixmap.scaled(16, 16, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+}
+
+QIcon PlusIcon() {
+    return SmoothIcon([](QPainter &painter, int size) {
+        const int half = size / 2;
+        painter.setPen(QPen(Qt::black, 3, Qt::SolidLine, Qt::RoundCap, Qt::MiterJoin));
+        painter.drawLine(half, 6, half, size - 6);
+        painter.drawLine(6, half, size - 6, half);
+    });
+}
+
+QIcon DownArrowIcon() {
+    return SmoothIcon([](QPainter &painter, int size) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::black);
+        QPainterPath triangle;
+        triangle.moveTo(7, 11);
+        triangle.lineTo(size - 7, 11);
+        triangle.lineTo(size / 2, size - 8);
+        triangle.closeSubpath();
+        painter.drawPath(triangle);
+    });
+}
+
+QIcon CloseIcon() {
+    return SmoothIcon([](QPainter &painter, int size) {
+        painter.setPen(QPen(Qt::black, 3, Qt::SolidLine, Qt::RoundCap, Qt::MiterJoin));
+        painter.drawLine(7, 7, size - 7, size - 7);
+        painter.drawLine(size - 7, 7, 7, size - 7);
+    });
 }
 
 sptr_t LineNumberMarginWidth(ScintillaEditBase *editor) {
@@ -1742,6 +1789,63 @@ void MainWindow::BuildMenus() {
     helpMenu->addAction(_actionsById.at("help.topRequested"));
     helpMenu->addSeparator();
     helpMenu->addAction(_actionsById.at("help.about"));
+
+    auto *menuBarControls = new QWidget(menuBar());
+    auto *controlsLayout = new QHBoxLayout(menuBarControls);
+    controlsLayout->setContentsMargins(4, 0, 4, 0);
+    controlsLayout->setSpacing(2);
+
+    auto *newTabButton = new QToolButton(menuBarControls);
+    newTabButton->setIcon(PlusIcon());
+    newTabButton->setAutoRaise(true);
+    newTabButton->setToolTip(tr("New tab"));
+    connect(newTabButton, &QToolButton::clicked, this, [this]() { NewTab(); });
+
+    auto *tabSwitchButton = new QToolButton(menuBarControls);
+    tabSwitchButton->setIcon(DownArrowIcon());
+    tabSwitchButton->setAutoRaise(true);
+    tabSwitchButton->setToolTip(tr("Switch to tab"));
+    QMenu *tabSwitchMenu = new QMenu(tabSwitchButton);
+    connect(tabSwitchMenu, &QMenu::aboutToShow, this, [this, tabSwitchMenu]() {
+        RebuildTabSwitchMenu(tabSwitchMenu);
+    });
+    tabSwitchButton->setMenu(tabSwitchMenu);
+    tabSwitchButton->setPopupMode(QToolButton::InstantPopup);
+
+    auto *closeTabButton = new QToolButton(menuBarControls);
+    closeTabButton->setIcon(CloseIcon());
+    closeTabButton->setAutoRaise(true);
+    closeTabButton->setToolTip(tr("Close current tab"));
+    connect(closeTabButton, &QToolButton::clicked, this, [this]() { CloseTab(); });
+
+    controlsLayout->addWidget(newTabButton);
+    controlsLayout->addWidget(tabSwitchButton);
+    controlsLayout->addWidget(closeTabButton);
+    menuBar()->setCornerWidget(menuBarControls, Qt::TopRightCorner);
+}
+
+void MainWindow::RebuildTabSwitchMenu(QMenu *menu) {
+    menu->clear();
+    const int count = _tabs ? _tabs->count() : 0;
+    const int current = _tabs ? _tabs->currentIndex() : -1;
+    for (int index = 0; index < count; ++index) {
+        const QString title = _tabs->tabText(index);
+        QAction *action = menu->addAction(title);
+        action->setCheckable(true);
+        action->setChecked(index == current);
+        connect(action, &QAction::triggered, this, [this, index]() {
+            if (!_tabs || index < 0 || index >= _tabs->count()) {
+                return;
+            }
+            _tabs->setCurrentIndex(index);
+            if (auto *editor = EditorAt(index)) {
+                editor->setFocus();
+            }
+        });
+    }
+    if (count == 0) {
+        menu->addAction(tr("(no open tabs)"));
+    }
 }
 
 void MainWindow::BuildStatusBar() {

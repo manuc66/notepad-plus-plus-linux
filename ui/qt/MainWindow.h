@@ -23,6 +23,7 @@ class QDockWidget;
 class QEvent;
 class QFileSystemModel;
 class QLabel;
+class QMenu;
 class QModelIndex;
 class QPoint;
 class QProcess;
@@ -165,6 +166,7 @@ private:
 	bool SaveCurrentFileAs();
 	bool CloseTabAt(int index);
 	void CloseTab();
+	void RebuildTabSwitchMenu(QMenu *menu);
 	void UpdateTabTitle(ScintillaEditBase *editor);
 	void UpdateWindowTitle();
 	void UpdateCursorStatus();
