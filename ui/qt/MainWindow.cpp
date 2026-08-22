@@ -65,6 +65,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QSysInfo>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTextEdit>
 #include <QTimer>
@@ -1554,6 +1555,15 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         }
     }
 
+    if (event != nullptr && event->type() == QEvent::MouseButtonDblClick &&
+        _tabs && watched == _tabs->tabBar()) {
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        if (_tabs->tabBar()->tabAt(mouseEvent->position().toPoint()) == -1) {
+            NewTab();
+            return true;
+        }
+    }
+
     if (event != nullptr && event->type() == QEvent::KeyPress) {
         auto *editor = qobject_cast<ScintillaEditBase *>(watched);
         if (editor && _editorStates.find(editor) != _editorStates.end()) {
@@ -1976,6 +1986,7 @@ void MainWindow::BuildTabs() {
     _tabs->setTabsClosable(true);
     _tabs->setMovable(true);
     _tabs->setDocumentMode(true);
+    _tabs->tabBar()->installEventFilter(this);
 
     _splitEditor = CreateEditor();
     _splitEditor->setParent(_editorSplit);
