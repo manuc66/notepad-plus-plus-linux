@@ -468,3 +468,11 @@ if(BUILD_TESTING AND TARGET npp_platform_linux)
     target_link_libraries(vscode_language_asset_compatibility_test PRIVATE npp_platform_linux)
     add_test(NAME vscode_language_asset_compatibility_test COMMAND vscode_language_asset_compatibility_test)
 endif()
+
+if(BUILD_TESTING)
+    add_executable(tab_bar_double_click_controller_test tests/unit/tab_bar_double_click_controller_test.cpp)
+    target_include_directories(tab_bar_double_click_controller_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui/qt"
+    )
+    add_test(NAME tab_bar_double_click_controller_test COMMAND tab_bar_double_click_controller_test)
+endif()
