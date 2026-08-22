@@ -8900,6 +8900,8 @@ void MainWindow::ApplyChromeTheme() {
     const int tabHoverBackground = BlendThemeColor(_themeSettings.menuBackground, _themeSettings.accent, 0.15);
     const int fieldBackground = BlendThemeColor(_themeSettings.dialogBackground, _themeSettings.background, 0.25);
     const int disabledForeground = BlendThemeColor(_themeSettings.menuForeground, _themeSettings.dialogBackground, 0.35);
+    const int tabInactiveBackground = BlendThemeColor(tabBackground, 0x808080, 0.3);
+    const int activeTabTopBarColor = 0x1E93F7;  // #F7931E, Notepad++-style orange (BGR)
 
     const QString styleSheet = QStringLiteral(
                                    "QMainWindow { background-color: %1; color: %2; }"
@@ -8911,8 +8913,11 @@ void MainWindow::ApplyChromeTheme() {
                                    "QStatusBar::item { border: none; }"
                                    "QTabWidget::pane { border: 1px solid %12; background-color: %1; top: -1px; }"
                                    "QTabBar::tab { background-color: %13; color: %4; border: 1px solid %12; "
-                                   "border-bottom: none; padding: 6px 12px; margin-right: 2px; }"
-                                   "QTabBar::tab:selected { background-color: %14; color: %2; }"
+                                   "border-bottom: none; padding: 6px 12px; margin-right: 2px; "
+                                   "border-top-left-radius: 4px; border-top-right-radius: 4px; }"
+                                   "QTabBar::tab:!selected { background-color: %19; }"
+                                   "QTabBar::tab:selected { background-color: %14; color: %2; "
+                                   "border-top: 3px solid %18; }"
                                    "QTabBar::tab:hover:!selected { background-color: %15; }"
                                    "QDialog { background-color: %8; color: %9; }"
                                    "QPushButton { background-color: %10; color: %11; "
@@ -8945,8 +8950,10 @@ void MainWindow::ApplyChromeTheme() {
                                    .arg(ThemeColorHex(tabBackground))
                                    .arg(ThemeColorHex(tabActiveBackground))
                                    .arg(ThemeColorHex(tabHoverBackground))
-                                   .arg(ThemeColorHex(fieldBackground))
-                                   .arg(ThemeColorHex(disabledForeground));
+.arg(ThemeColorHex(fieldBackground))
+                                    .arg(ThemeColorHex(disabledForeground))
+                                    .arg(ThemeColorHex(activeTabTopBarColor))
+                                    .arg(ThemeColorHex(tabInactiveBackground));
     setStyleSheet(styleSheet);
 }
 
