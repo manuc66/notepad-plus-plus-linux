@@ -454,6 +454,7 @@ private:
 	bool _hasPersistedSettings = false;
 	bool _closingApplication = false;
 	bool _suppressAutoCloseHandler = false;
+	bool _suppressNextTabBarDoubleClick = false;
 	bool _applyingSnippetProgrammaticEdit = false;
 	QTimer *_crashRecoveryTimer = nullptr;
 	QTimer *_autoSaveTimer = nullptr;

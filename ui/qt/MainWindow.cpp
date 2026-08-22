@@ -1555,8 +1555,16 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         }
     }
 
+    if (event != nullptr && event->type() == QEvent::MouseButtonPress) {
+        _suppressNextTabBarDoubleClick = false;
+    }
+
     if (event != nullptr && event->type() == QEvent::MouseButtonDblClick &&
         _tabs && watched == _tabs->tabBar()) {
+        if (_suppressNextTabBarDoubleClick) {
+            _suppressNextTabBarDoubleClick = false;
+            return true;
+        }
         auto *mouseEvent = static_cast<QMouseEvent *>(event);
         if (_tabs->tabBar()->tabAt(mouseEvent->position().toPoint()) == -1) {
             NewTab();
@@ -2016,6 +2024,7 @@ void MainWindow::BuildTabs() {
     hostLayout->addWidget(_rootSplitter);
 
     connect(_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        _suppressNextTabBarDoubleClick = true;
         CloseTabAt(index);
     });
 
