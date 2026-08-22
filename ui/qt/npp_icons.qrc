@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/npp">
+        <file alias="saved.png">resources/saved.png</file>
+        <file alias="unsaved.png">resources/unsaved.png</file>
+    </qresource>
+</RCC>
