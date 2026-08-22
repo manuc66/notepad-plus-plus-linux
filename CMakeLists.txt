@@ -469,3 +469,11 @@ if(BUILD_TESTING AND TARGET npp_platform_linux)
     target_link_libraries(vscode_language_asset_compatibility_test PRIVATE npp_platform_linux)
     add_test(NAME vscode_language_asset_compatibility_test COMMAND vscode_language_asset_compatibility_test)
 endif()
+
+if(BUILD_TESTING)
+    add_executable(tab_switch_menu_entries_test tests/unit/tab_switch_menu_entries_test.cpp)
+    target_include_directories(tab_switch_menu_entries_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui/qt"
+    )
+    add_test(NAME tab_switch_menu_entries_test COMMAND tab_switch_menu_entries_test)
+endif()
