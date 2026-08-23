@@ -1,4 +1,6 @@
 #include "MainWindow.h"
+
+#include "NppTabBar.h"
 #include "EditorSettingsMigration.h"
 #include "LanguageAwareFormatter.h"
 #include "LanguageDetection.h"
@@ -1158,6 +1160,10 @@ QString ThemeColorHex(int bgr) {
         .toUpper();
 }
 
+QColor BgrToColor(int bgr) {
+    return QColor(bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF);
+}
+
 int BlendThemeColor(int firstBgr, int secondBgr, double secondWeight) {
     const double clampedWeight = std::clamp(secondWeight, 0.0, 1.0);
     const double firstWeight = 1.0 - clampedWeight;
@@ -1972,8 +1978,8 @@ void MainWindow::BuildTabs() {
     _rootSplitter = new QSplitter(Qt::Horizontal, _centralHost);
     _editorSplit = new QSplitter(Qt::Horizontal, _rootSplitter);
 
-    _tabs = new QTabWidget(_editorSplit);
-    _tabs->setTabsClosable(true);
+    _tabs = new NppTabWidget(_editorSplit);
+    _tabs->setIconSize(QSize(16, 16));
     _tabs->setMovable(true);
     _tabs->setDocumentMode(true);
 
@@ -2241,6 +2247,7 @@ void MainWindow::NewTab() {
 
     const int index = _tabs->addTab(editor, tr("Untitled"));
     _tabs->setCurrentIndex(index);
+    UpdateTabTitle(editor);
     editor->setFocus();
     UpdateLanguageActionState();
 }
@@ -2526,10 +2533,14 @@ void MainWindow::UpdateTabTitle(ScintillaEditBase *editor) {
     }
 
     const QString base = FileNameFromPath(stateIt->second.filePathUtf8);
-    const QString title = stateIt->second.dirty ? QStringLiteral("*%1").arg(base) : base;
+    const bool dirty = stateIt->second.dirty;
     const int index = _tabs->indexOf(editor);
     if (index >= 0) {
-        _tabs->setTabText(index, title);
+        _tabs->setTabText(index, base);
+        _tabs->setTabIcon(
+            index,
+            dirty ? QIcon(QStringLiteral(":/npp/unsaved.png"))
+                  : QIcon(QStringLiteral(":/npp/saved.png")));
     }
 
     UpdateWindowTitle();
@@ -8896,10 +8907,25 @@ void MainWindow::ApplyTheme(ScintillaEditBase *editor) {
 
 void MainWindow::ApplyChromeTheme() {
     const int tabBackground = BlendThemeColor(_themeSettings.menuBackground, _themeSettings.windowBackground, 0.35);
+    const int tabBarBackground = BlendThemeColor(_themeSettings.windowBackground, 0x808080, 0.25);
+    const int tabInactiveBackground = BlendThemeColor(tabBackground, 0x808080, 0.45);
     const int tabActiveBackground = BlendThemeColor(_themeSettings.background, _themeSettings.windowBackground, 0.15);
     const int tabHoverBackground = BlendThemeColor(_themeSettings.menuBackground, _themeSettings.accent, 0.15);
     const int fieldBackground = BlendThemeColor(_themeSettings.dialogBackground, _themeSettings.background, 0.25);
     const int disabledForeground = BlendThemeColor(_themeSettings.menuForeground, _themeSettings.dialogBackground, 0.35);
+
+    if (_tabs) {
+        if (auto *tabBar = static_cast<NppTabWidget *>(_tabs)->tabBarWidget()) {
+            tabBar->setColors(
+                BgrToColor(tabBarBackground),
+                BgrToColor(tabInactiveBackground),
+                BgrToColor(tabActiveBackground),
+                BgrToColor(tabHoverBackground),
+                BgrToColor(_themeSettings.windowForeground),
+                BgrToColor(_themeSettings.menuForeground),
+                QColor(0xF7, 0x93, 0x1E));
+        }
+    }
 
     const QString styleSheet = QStringLiteral(
                                    "QMainWindow { background-color: %1; color: %2; }"
@@ -8911,7 +8937,7 @@ void MainWindow::ApplyChromeTheme() {
                                    "QStatusBar::item { border: none; }"
                                    "QTabWidget::pane { border: 1px solid %12; background-color: %1; top: -1px; }"
                                    "QTabBar::tab { background-color: %13; color: %4; border: 1px solid %12; "
-                                   "border-bottom: none; padding: 6px 12px; margin-right: 2px; }"
+                                   "border-bottom: none; padding: 2px 4px; margin-right: 0px; }"
                                    "QTabBar::tab:selected { background-color: %14; color: %2; }"
                                    "QTabBar::tab:hover:!selected { background-color: %15; }"
                                    "QDialog { background-color: %8; color: %9; }"

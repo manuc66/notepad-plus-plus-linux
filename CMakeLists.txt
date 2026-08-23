@@ -202,13 +202,14 @@ if(UNIX AND NOT WIN32 AND NPP_BUILD_QT_SHELL)
             ui/qt/MainWindow.h
             ui/qt/LspBaselineFeatures.cpp
             ui/qt/LspBaselineFeatures.h
+            ui/qt/npp_icons.qrc
         )
         add_executable(npp::linux_shell ALIAS npp_linux_shell)
 
         set_target_properties(npp_linux_shell PROPERTIES
             AUTOMOC ON
             AUTOUIC OFF
-            AUTORCC OFF
+            AUTORCC ON
             OUTPUT_NAME "notepad-plus-plus-linux"
         )
 
