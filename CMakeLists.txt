@@ -476,4 +476,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/ui/qt"
     )
     add_test(NAME tab_switch_menu_entries_test COMMAND tab_switch_menu_entries_test)
+
+    add_executable(tab_bar_double_click_controller_test tests/unit/tab_bar_double_click_controller_test.cpp)
+    target_include_directories(tab_bar_double_click_controller_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/ui/qt"
+    )
+    add_test(NAME tab_bar_double_click_controller_test COMMAND tab_bar_double_click_controller_test)
 endif()

@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "NppTabBar.h"
+#include "TabBarDoubleClickController.h"
 #include "TabSwitchMenuEntries.h"
 #include "EditorSettingsMigration.h"
 #include "LanguageAwareFormatter.h"
@@ -1608,6 +1609,24 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         }
     }
 
+    if (event != nullptr && event->type() == QEvent::MouseButtonPress) {
+        _tabBarDoubleClickController.OnMouseButtonPress();
+    }
+
+    if (event != nullptr && event->type() == QEvent::MouseButtonDblClick &&
+        _tabs && watched == _tabs->tabBar()) {
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        const int tabIndex = _tabs->tabBar()->tabAt(mouseEvent->position().toPoint());
+        bool wasSuppressed = false;
+        if (_tabBarDoubleClickController.OnDoubleClick(tabIndex, &wasSuppressed)) {
+            NewTab();
+            return true;
+        }
+        if (wasSuppressed || tabIndex < 0) {
+            return true;
+        }
+    }
+
     if (event != nullptr && event->type() == QEvent::KeyPress) {
         auto *editor = qobject_cast<ScintillaEditBase *>(watched);
         if (editor && _editorStates.find(editor) != _editorStates.end()) {
@@ -2091,6 +2110,7 @@ void MainWindow::BuildTabs() {
     _tabs->setIconSize(QSize(16, 16));
     _tabs->setMovable(true);
     _tabs->setDocumentMode(true);
+    _tabs->tabBar()->installEventFilter(this);
 
     _splitEditor = CreateEditor();
     _splitEditor->setParent(_editorSplit);
@@ -2120,6 +2140,7 @@ void MainWindow::BuildTabs() {
     hostLayout->addWidget(_rootSplitter);
 
     connect(_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        _tabBarDoubleClickController.OnTabCloseRequested();
         CloseTabAt(index);
     });
 
